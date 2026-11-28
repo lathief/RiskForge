@@ -402,6 +402,16 @@ Run on branch `feature/M5-hardening` on 25 November 2026, in Compose (`golang:1.
 - PR #10 merged on 25 November 2026 at 13:20 UTC (merge commit `fdd3354`). **Run 45622572162** on `main` after the push: all 9 jobs passed.
 - Branch protection of `main` after the merge: none (GitHub API: `protected: false`, no required status checks, no rulesets). `CI passed` as the required check is left to the repository owner (`docs/CI.md`).
 - Dependabot opened three pull requests after the merge: #11 (`alpine` 3.22 to 3.24, release runtime), #12 (`golang` 1.26-alpine to 1.27-alpine, `Dockerfile` only), and #13 (`expr-lang/expr` 1.17.8 to 1.18.1, the rule language). #12 contradicts ADR 0029; `.github/dependabot.yml` now proposes only patch releases of `golang` (SEC-16).
+## OPS-01: database settings (REL-13, part of SEC-19), `feature/OPS-01-database-config`
+28 November 2026, Compose, Go 1.26.11. Changes: `config/database.go` (pool and session timeouts from the environment, connection string built by `support.PostgresDSN`, `DB_SSLMODE` with a default by environment), `app/support/config_validator.go` (bounds, idle not above open, TLS refused outside local and testing), `scripts/image-check.sh` (release image against a TLS database), `compose.yaml`, `.env.example`.
+- **`./scripts/test.sh rf-test-ops01all --repeat 3`: ALL STEPS PASSED**, 891 passed, 0 failed, 25 packages (881 before, 10 new: validator bounds and TLS, DSN escaping, and `tests/feature/database_limits_test.go`, which shows that PostgreSQL itself cancels `pg_sleep` after the statement timeout and that the session carries both timeouts).
+- **`./scripts/image-check.sh`: ok.** New checks: production with `DB_SSLMODE=disable` is refused and the log names the setting; the API connects to a TLS database (`pg_stat_ssl`) with the default `require`.
+- **`./scripts/migration-check.sh rf-test-ops01mig`: ok** (18 migrations). `artisan` runs without the timeouts.
+- **`./scripts/e2e.sh --project rf-live-ops01b`: 130 checks passed.** Postman smoke 46/46.
+- **`./scripts/vuln-check.sh`: no new finding** (3 in the baseline, SEC-15).
+- Behavior change: the default open pool is 64 (was 100), and a value outside 1 to 90 stops the start.
+- Not verified: `DB_SSLMODE=verify-full` with a real certificate chain; a production deployment (only the release image against a self-signed TLS database).
+
 ## Not verified yet
 
 | Item | Why | Planned in |

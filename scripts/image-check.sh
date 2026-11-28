@@ -81,6 +81,10 @@ status=0; out=$(docker run --rm -e APP_ENV=production -e APP_KEY="$APP_KEY" -e D
 [ "$status" != 0 ] || fail "a missing JWT secret and database settings exited with status 0"
 echo "$out" | grep -q "startup_failed" || fail "an incomplete configuration was not refused: $out"
 ok "an incomplete configuration is refused with a failure status"
+status=0; out=$(docker run --rm "${env_args[@]}" -e DB_SSLMODE=disable "$TAG" 2>&1) || status=$?
+[ "$status" != 0 ] || fail "DB_SSLMODE=disable in production exited with status 0"
+echo "$out" | grep -q "DB_SSLMODE" || fail "an unencrypted database connection in production was not refused: $(echo "$out" | head -3)"
+ok "production refuses a database connection that can be unencrypted, and the log says which setting"
 if echo "$out$(docker run --rm "${env_args[@]}" -e DOCS_ENABLED=true "$TAG" 2>&1 || true)" | grep -qF -e "$APP_KEY" -e "$JWT_SECRET" -e "$DB_PASSWORD"; then
   fail "a secret value was printed"
 fi
@@ -88,8 +92,13 @@ ok "no secret value appears in the output"
 
 echo "== database and migrations =="
 docker network create "$NET" >/dev/null
+# A production image defaults to sslmode=require (SEC-19), so the database must speak TLS. A
+# throwaway self-signed certificate is enough, because require encrypts but does not verify.
 docker run -d --name "$DB" --network "$NET" -e POSTGRES_DB=riskforge -e POSTGRES_USER=riskforge -e DB_PASSWORD \
-  -e POSTGRES_PASSWORD="$DB_PASSWORD" "$POSTGRES_IMAGE" >/dev/null
+  -e POSTGRES_PASSWORD="$DB_PASSWORD" --entrypoint sh "$POSTGRES_IMAGE" -c \
+  'openssl req -new -x509 -nodes -days 1 -subj /CN=db -keyout /tmp/server.key -out /tmp/server.crt 2>/dev/null \
+   && chown postgres:postgres /tmp/server.key /tmp/server.crt && chmod 600 /tmp/server.key \
+   && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/server.crt -c ssl_key_file=/tmp/server.key' >/dev/null
 for _ in $(seq 1 40); do
   docker exec "$DB" pg_isready -q -U riskforge -d riskforge >/dev/null 2>&1 && break
   sleep 2
@@ -108,6 +117,9 @@ for _ in $(seq 1 30); do
 done
 [ "$ready" = 1 ] || { docker logs "$APP" 2>&1 | tail -5; fail "the API did not become ready"; }
 ok "/health/ready answers ok against the database"
+tls=$(docker exec "$DB" psql -U riskforge -d riskforge -Atc "SELECT count(*) FROM pg_stat_ssl s JOIN pg_stat_activity a ON a.pid = s.pid WHERE s.ssl AND a.client_addr IS NOT NULL" 2>/dev/null || echo 0)
+[ "${tls:-0}" -gt 0 ] || fail "the API did not connect to the database over TLS"
+ok "the API connects to the database over TLS ($tls connections)"
 get() { docker exec "$APP" wget -S -q -O - "http://127.0.0.1:3000$1" 2>&1 || true; }
 get /swagger | grep -q "404" || fail "/swagger exists in the release image"
 get /openapi.yaml | grep -q "404" || fail "/openapi.yaml exists in the release image"

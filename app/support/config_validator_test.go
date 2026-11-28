@@ -20,6 +20,11 @@ func validValues() map[string]string {
 	values["hashing.limits.queue_timeout_ms"] = "1000"
 	values["ratelimit.enabled"] = "true"
 	values["http.max_in_flight"] = "64"
+	values["database.connections.postgres.sslmode"] = "require"
+	values["database.pool.max_open_conns"] = "64"
+	values["database.pool.max_idle_conns"] = "10"
+	values["database.statement_timeout_ms"] = "2500"
+	values["database.idle_in_transaction_timeout_ms"] = "5000"
 	for _, k := range []string{"login", "decision", "analysis"} {
 		values["ratelimit."+k+".per_minute"] = "60"
 		values["ratelimit."+k+".burst"] = "10"
@@ -166,5 +171,59 @@ func TestValidateConfigBounds(t *testing.T) {
 			values[key] = v
 			assert.NoError(t, ValidateConfig(func(k string) string { return values[k] }), "%s=%q", key, v)
 		}
+	}
+}
+
+func TestValidateConfigDatabaseBounds(t *testing.T) {
+	cases := map[string][]string{
+		"database.pool.max_open_conns":            {"0", "91", "", "many"},
+		"database.pool.max_idle_conns":            {"-1", "91", ""},
+		"database.statement_timeout_ms":           {"99", "2901", "", "slow"},
+		"database.idle_in_transaction_timeout_ms": {"999", "60001", ""},
+	}
+	for key, bad := range cases {
+		for _, v := range bad {
+			values := validValues()
+			values[key] = v
+			err := ValidateConfig(func(k string) string { return values[k] })
+			assert.ErrorContains(t, err, key, "%s=%q must be rejected", key, v)
+		}
+	}
+
+	values := validValues()
+	values["database.pool.max_open_conns"] = "5"
+	values["database.pool.max_idle_conns"] = "10"
+	assert.ErrorContains(t, ValidateConfig(func(k string) string { return values[k] }), "DB_MAX_IDLE_CONNS",
+		"an idle count above the open count would be lowered silently by the pool")
+	values["database.pool.max_idle_conns"] = "5"
+	assert.NoError(t, ValidateConfig(func(k string) string { return values[k] }))
+}
+
+func TestValidateConfigDatabaseTLS(t *testing.T) {
+	check := func(env, mode string) error {
+		values := validValues()
+		values["app.env"] = env
+		values["database.connections.postgres.sslmode"] = mode
+		return ValidateConfig(func(k string) string { return values[k] })
+	}
+	// Disposable environments may use a container without TLS.
+	for _, env := range []string{"local", "testing"} {
+		for _, mode := range []string{"disable", "prefer", "require", "verify-full"} {
+			assert.NoError(t, check(env, mode), "%s %s", env, mode)
+		}
+	}
+	// Anywhere else a mode that can fall back to clear text is refused, and the message names it.
+	for _, env := range []string{"production", "staging", ""} {
+		for _, mode := range []string{"disable", "allow", "prefer"} {
+			err := check(env, mode)
+			assert.ErrorContains(t, err, "DB_SSLMODE="+mode, "%q %s", env, mode)
+		}
+		for _, mode := range []string{"require", "verify-ca", "verify-full"} {
+			assert.NoError(t, check(env, mode), "%q %s", env, mode)
+		}
+	}
+	// A typo is not silently treated as a mode.
+	for _, mode := range []string{"", "required", "TRUE", "verify_full"} {
+		assert.ErrorContains(t, check("local", mode), "DB_SSLMODE", "%q", mode)
 	}
 }

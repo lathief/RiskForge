@@ -39,6 +39,13 @@ services:
       DB_DATABASE: ${DB_DATABASE:-riskforge}
       DB_USERNAME: ${DB_USERNAME:-riskforge}
       DB_PASSWORD: ${DB_PASSWORD:?Run ./scripts/init-agent-env.sh first}
+      # Connection pool and session timeouts (REL-13). The compose database has no TLS, which is
+      # allowed because APP_ENV is local; a deployment must use require, verify-ca, or verify-full.
+      DB_SSLMODE: ${DB_SSLMODE:-disable}
+      DB_MAX_OPEN_CONNS: ${DB_MAX_OPEN_CONNS:-64}
+      DB_MAX_IDLE_CONNS: ${DB_MAX_IDLE_CONNS:-10}
+      DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-2500}
+      DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: ${DB_IDLE_IN_TRANSACTION_TIMEOUT_MS:-5000}
     volumes:
       - ./:/workspace
       - go_modules:/go/pkg/mod

@@ -441,6 +441,7 @@ volumes:
 - Bind mount source (`./:/workspace`) bersifat writeable karena tujuan agent adalah mengubah codebase. Jadi Compose mengisolasi **runtime, dependency, dan data test**, bukan memberikan perlindungan dari agent yang tidak dipercaya.
 - Docker socket tidak dipasang dalam container. Docker Engine tetap harus berjalan di host; untuk sandbox keamanan agent yang tidak tepercaya gunakan VM/remote disposable workspace.
 - `APP_KEY`, `DB_PASSWORD`, `JWT_SECRET`, dan `DEMO_USER_PASSWORD` harus acak di file `.env.agent` yang diabaikan Git (dibuat oleh `scripts/init-agent-env.sh`); nilai contoh di `.env.agent.example` **bukan** credential sungguhan. Jangan jalankan untuk data sensitif nyata.
+- Koneksi database (OPS-01): `DB_SSLMODE` default `disable` hanya untuk `APP_ENV` `local` dan `testing`, dan `require` di tempat lain; `disable`, `allow`, dan `prefer` ditolak saat start di luar dua environment itu. Pool diatur `DB_MAX_OPEN_CONNS` (1 sampai 90, default 64) dan `DB_MAX_IDLE_CONNS`; `DB_STATEMENT_TIMEOUT_MS` (100 sampai 2900, default 2500) dan `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS` dikirim bersama connection string dan tidak berlaku untuk perintah `artisan`. Daftar lengkap ada di `.env.example`.
 - Pin image tags/digests setelah environment berhasil diboot dan diverifikasi; pastikan versi yang dipakai kompatibel dengan scaffold aktual.
 
 #### 5.5.2 Alur kerja agent (sebelum satu tiket dimulai)
