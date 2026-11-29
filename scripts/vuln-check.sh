@@ -5,6 +5,10 @@
 #   ./scripts/vuln-check.sh                 # govulncheck on the Go code and its dependencies
 #   ./scripts/vuln-check.sh --image         # also scan the release image (OS packages and binaries)
 #   ./scripts/vuln-check.sh --update-baseline   # rewrite scripts/vuln-baseline.txt from this scan
+#   ./scripts/vuln-check.sh --strict-baseline   # also fail when a baseline line is no longer found
+#
+# --strict-baseline is for the weekly schedule (REL-15): a fix released upstream (SEC-15) then
+# turns the run red, so the baseline is shortened instead of hiding a debt that is already paid.
 #
 # govulncheck reports only vulnerabilities whose vulnerable function the code can reach. The scan
 # FAILS when it finds a vulnerability that is not listed in scripts/vuln-baseline.txt, so a new
@@ -19,12 +23,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-IMAGE_SCAN=0 UPDATE=0
+IMAGE_SCAN=0 UPDATE=0 STRICT=0
 for arg in "$@"; do
   case "$arg" in
     --image) IMAGE_SCAN=1 ;;
     --update-baseline) UPDATE=1 ;;
-    -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --strict-baseline) STRICT=1 ;;
+    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
@@ -80,6 +85,10 @@ if [ -s "$TMP/new.txt" ]; then
   echo "FAIL: fix the dependency, or add the finding to the baseline with a reason."
   status=1
 fi
+if [ "$STRICT" = 1 ] && [ -s "$TMP/gone.txt" ]; then
+  echo "FAIL (--strict-baseline): the baseline lists findings the scan no longer reports; delete them."
+  status=1
+fi
 
 if [ "$IMAGE_SCAN" = 1 ]; then
   echo
@@ -104,4 +113,7 @@ if [ "$IMAGE_SCAN" = 1 ]; then
 fi
 
 [ "$status" = 0 ] && echo "vulnerability check: no new finding"
+# A finding gone from the scan is still a status 0 without --strict-baseline, but it must not pass
+# unseen in the job log.
+[ "$status" = 0 ] && [ -s "$TMP/gone.txt" ] && echo "note: the baseline can be shortened (see above)"
 exit "$status"
