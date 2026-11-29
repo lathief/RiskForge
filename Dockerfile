@@ -19,7 +19,7 @@ RUN go build -trimpath \
     -ldflags "-s -w -X github.com/lathief/RiskForge/app/support.Version=${VERSION} -X github.com/lathief/RiskForge/app/support.Commit=${COMMIT}" \
     -o main .
 
-FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 # OpenSSL fix ahead of the base image (OPS-06): CVE-2026-124709 (HIGH, QUIC stream memory leak) is
 # fixed in 3.5.9-r2, and the newest alpine:3.22 image (same digest as above) and alpine:3.24 still
 # ship 3.5.9-r0. The Go binary does not link OpenSSL; apk-tools and busybox's ssl_client do. The
