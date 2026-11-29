@@ -133,6 +133,20 @@ Peak resource use:
 
 Logging to files on a bind mount from the Windows disk cuts the throughput of the cheapest route to a fifth (`/health/live`: 3182 to 618 requests per second at 32 workers) and makes the routes that touch the database 1.5 to 1.8 times slower at one worker (`evaluate` 25.5 to 46.4 ms, `auth/me` 10.0 to 15.0 ms, `simulate` 33.9 to 51.8 ms), with the same engine and the same queries. Request bodies and four log files per request are a development aid; the release image turns them off (`Dockerfile`). Rotation of those files is REL-07.
 
+## OPS-04: the caller in one query (REL-08)
+
+29 November 2026, same laptop, Compose, release-like logging (`LOG_FILES=false`, `LOG_HTTP_BODIES=false`, `RATE_LIMIT_ENABLED=false`). Not `benchmark.sh`: one `curl` process sent 300 `GET /auth/me` as `demo_approver_1` over one keep-alive connection after 40 warm-up requests, one worker, each on a fresh stack. The old code was measured from the same branch with only `user_repository.go` restored.
+
+| Code | Statements per request | mean (ms) | p50 (ms) | p90 (ms) | p99 (ms) |
+|---|---|---|---|---|---|
+| Before (user, roles, scopes) | 3 | 10.49 | 10.08 | 11.87 | 17.25 |
+| After, run 1 | 1 | 5.80 | 5.59 | 7.74 | 9.86 |
+| After, run 2 | 1 | 7.10 | 6.49 | 10.26 | 13.75 |
+
+- The single statement aggregates roles and scopes with `json_agg` in subqueries, so it returns one row however many roles and scopes a user has. `TestTheCallerIsLoadedWithOneQuery` counts the statements of one request in `query.log` (it fails with 3 on the old code), and `TestTheSingleQueryReturnsEveryRoleAndScope` checks that a role or scope added in the tables appears on the next request.
+- The p50 fell by 3.6 to 4.5 ms, close to the two round trips of 2.3 to 2.4 ms each that `query.log` showed for the old code. The two runs of the new code differ by 16% at p50, inside the variation noted below.
+- Every authenticated route pays this saving once per request, including `evaluate`. `evaluate` was not re-measured.
+
 ## What these numbers do not say
 
 - They are one run each. Run-to-run variation on this laptop is visible (the same engine benchmark gave 34 and 47 µs in two runs). Before using a difference smaller than about 20% as evidence, repeat the run.
@@ -143,6 +157,6 @@ Logging to files on a bind mount from the Windows disk cuts the throughput of th
 
 ## Findings
 
-- **REL-08**: the cost per request is dominated by database round trips (a joined query for the caller would remove two of the three queries every authenticated request pays).
+- **REL-08**: the cost per request is dominated by database round trips (a joined query for the caller would remove two of the three queries every authenticated request pays). Done in OPS-04, see the section above; the product lookup and the binding join of `evaluate` (REL-03) are still separate.
 - **REL-07**: the dev log files cost a lot at high request rates and grow without bound (see above).
 - No other regression was found; the numbers are the baseline against which RF-025 and later work are compared.
