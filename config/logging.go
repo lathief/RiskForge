@@ -20,9 +20,14 @@ func init() {
 		"structured": map[string]any{
 			// Mirror entries to stdout so `docker logs` shows them.
 			"print": config.Env("LOG_PRINT", false),
-			// Write the four files in storage/logs. The files have no rotation yet
-			// (RF-023), so the release image turns this off and logs to stdout only.
+			// Write the four files in storage/logs. The release image turns this off and logs to
+			// stdout only; for development the files are rotated by size (below).
 			"files": config.Env("LOG_FILES", true),
+			// Rotation (REL-07): a file is renamed to <type>.1.log, .2.log, ... when it reaches
+			// max_file_mb (0 turns rotation off), and at most max_files rotated files are kept per
+			// type, so the four types take at most 4 x (max_files + 1) x max_file_mb on disk.
+			"max_file_mb": config.Env("LOG_MAX_FILE_MB", 20),
+			"max_files":   config.Env("LOG_MAX_FILES", 3),
 			// Include redacted request/response bodies in activity.log.
 			"http_bodies": config.Env("LOG_HTTP_BODIES", true),
 			// Bodies larger than this (bytes) are logged by size only.

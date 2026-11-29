@@ -46,6 +46,9 @@ services:
       DB_MAX_IDLE_CONNS: ${DB_MAX_IDLE_CONNS:-10}
       DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-2500}
       DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: ${DB_IDLE_IN_TRANSACTION_TIMEOUT_MS:-5000}
+      # Rotation of the structured log files in storage/logs (REL-07).
+      LOG_MAX_FILE_MB: ${LOG_MAX_FILE_MB:-20}
+      LOG_MAX_FILES: ${LOG_MAX_FILES:-3}
     volumes:
       - ./:/workspace
       - go_modules:/go/pkg/mod

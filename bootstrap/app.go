@@ -57,6 +57,8 @@ func initStructuredLogging() {
 		AppName:       cfg.GetString("app.name", "RiskForge"),
 		Env:           cfg.GetString("app.env"),
 		Dir:           logDir(cfg.GetBool("logging.structured.files", true)),
+		MaxFileBytes:  int64(cfg.GetInt("logging.structured.max_file_mb", 20)) * 1024 * 1024,
+		MaxBackups:    cfg.GetInt("logging.structured.max_files", 3),
 		Stdout:        cfg.GetBool("logging.structured.print", false),
 		LogHTTPBodies: cfg.GetBool("logging.structured.http_bodies", true),
 		MaxBodyBytes:  cfg.GetInt("logging.structured.max_body_bytes", 8192),

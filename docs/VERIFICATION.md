@@ -412,6 +412,13 @@ Run on branch `feature/M5-hardening` on 25 November 2026, in Compose (`golang:1.
 - Behavior change: the default open pool is 64 (was 100), and a value outside 1 to 90 stops the start.
 - Not verified: `DB_SSLMODE=verify-full` with a real certificate chain; a production deployment (only the release image against a self-signed TLS database).
 
+## OPS-02: rotation of the structured log files (REL-07), `feature/OPS-02-log-rotation`
+29 November 2026, Compose, Go 1.26.11. Changes: `app/platform/logging/rotate.go` (new), `logger.go` (opens the four files through it), `config/logging.go` and `bootstrap/app.go` (`LOG_MAX_FILE_MB` default 20, `LOG_MAX_FILES` default 3), `app/support/config_validator.go` (0 to 1024 and 0 to 20), `tests/feature/logging_test.go` (reads `<type>.N.log` too), `tests/feature/policy_matrix_test.go` (checks each step before indexing), `compose.yaml`, `.env.example`.
+- **`./scripts/test.sh rf-test-ops02all --repeat 3`: ALL STEPS PASSED**, 901 passed, 0 failed, 25 packages (891 before). New unit tests: backups move up and the oldest is dropped, a line is never split, a line longer than the limit goes whole into an empty file, a file already too large is rotated by its first write, no backups means the full file is deleted, 0 turns rotation off, a failed rotation keeps writing and succeeds later, writing after close fails, and 8 goroutines through the `Logger` leave only whole JSON lines within the limit.
+- **Live run on `rf-live-ops02`** with `LOG_MAX_FILE_MB=1` and `LOG_MAX_FILES=2` against the existing `storage/logs` of this machine (`activity.log` 31 MB, `query.log` 134 MB): both were rotated by the first writes, the active files stayed below 1 MB, at most two backups per type remained, and `grep -vc '^{.*}$'` found 0 lines that are not a JSON object in every activity and query file. The 134 MB file stays as `query.2.log` until the next rotation of `query.log` drops it.
+- **`./scripts/image-check.sh`: ok** (the release image still writes no structured file). **`./scripts/docs-check.sh`: ok** (55 files).
+- Not covered: the framework's own `goravel-YYYY-MM-DD.log` files (Goravel `daily` channel, 7 days, 145 MB for one day on this machine) are not rotated by size; a second process that shares `storage/logs` keeps writing into the file it opened until it rotates itself (documented in `rotate.go`).
+
 ## Not verified yet
 
 | Item | Why | Planned in |
