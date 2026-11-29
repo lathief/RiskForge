@@ -92,18 +92,29 @@ func (l *loggedRequest) Post(path string, body *strings.Reader) contractstesting
 	return resp
 }
 
-// entries returns every line of <logType>.log whose requestID equals id.
+// entries returns every line of <logType>.log whose requestID equals id. The rotated files
+// (<logType>.1.log, ...) are read too: a rotation between the request and the read moves the
+// entry into one of them (REL-07).
 func (s *LoggingTestSuite) entries(logType, id string) []map[string]any {
-	data, err := os.ReadFile(filepath.Join(facades.App().StoragePath("logs"), logType+".log"))
+	dir := facades.App().StoragePath("logs")
+	files, err := filepath.Glob(filepath.Join(dir, logType+".*log"))
 	s.Require().NoError(err)
+	s.Require().NotEmpty(files, "no %s log file in %s", logType, dir)
 	var out []map[string]any
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 1<<20), 1<<20)
-	for sc.Scan() {
-		var m map[string]any
-		s.Require().NoError(json.Unmarshal(sc.Bytes(), &m), "invalid JSON line in %s.log", logType)
-		if m["requestID"] == id {
-			out = append(out, m)
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if os.IsNotExist(err) {
+			continue // rotated away between the listing and the read
+		}
+		s.Require().NoError(err)
+		sc := bufio.NewScanner(bytes.NewReader(data))
+		sc.Buffer(make([]byte, 1<<20), 1<<20)
+		for sc.Scan() {
+			var m map[string]any
+			s.Require().NoError(json.Unmarshal(sc.Bytes(), &m), "invalid JSON line in %s", filepath.Base(file))
+			if m["requestID"] == id {
+				out = append(out, m)
+			}
 		}
 	}
 	return out

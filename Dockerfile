@@ -17,7 +17,8 @@ COPY --from=builder /build/public/ /www/public/
 # the directory must be writable by the non-root user.
 RUN mkdir -p /www/storage/logs && chown -R app:app /www/storage
 # RiskForge's structured logs go to stdout only (`docker logs`): the activity/error/lifetime/
-# query files have no rotation yet (RF-023), and request/response bodies are not logged.
+# query files are not written (they are rotated since OPS-02, but a container should log to stdout
+# and leave retention to the platform), and request/response bodies are not logged.
 ENV LOG_PRINT=true \
     LOG_FILES=false \
     LOG_HTTP_BODIES=false

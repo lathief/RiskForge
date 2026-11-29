@@ -344,9 +344,18 @@ func (s *PolicyTestSuite) TestSubmitRacingWithAMatrixReplaceKeepsTheSnapshotAndT
 		}()
 		wg.Wait()
 		v := s.getVersion(v1)
-		s.Equal("PENDING_APPROVAL", v["status"])
-		frozen := v["snapshot"].(map[string]any)["decision_matrix"].([]any)[1].(map[string]any)["decision"]
-		s.Equal(matrixRows(s.getMatrix(v1))[1].(map[string]any)["decision"], frozen, "round %d", round)
+		// Check each step before indexing into it: a request that timed out (408, under load)
+		// leaves no snapshot, and an unchecked type assertion or index would then panic and hide
+		// the real failure (REL-07, seen when the log files had grown to 872 MB).
+		s.Require().Equal("PENDING_APPROVAL", v["status"], "round %d", round)
+		snapshot, ok := v["snapshot"].(map[string]any)
+		s.Require().True(ok, "round %d: a submitted version carries its snapshot", round)
+		frozenRows, ok := snapshot["decision_matrix"].([]any)
+		s.Require().True(ok, "round %d: the snapshot carries the matrix", round)
+		s.Require().Len(frozenRows, 3, "round %d", round)
+		tableRows := matrixRows(s.getMatrix(v1))
+		s.Require().Len(tableRows, 3, "round %d", round)
+		s.Equal(tableRows[1].(map[string]any)["decision"], frozenRows[1].(map[string]any)["decision"], "round %d", round)
 	}
 }
 

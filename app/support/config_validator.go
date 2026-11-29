@@ -48,6 +48,9 @@ var boundedSettings = []intRange{
 	{"database.pool.max_idle_conns", 0, 90, "idle database connections kept per instance"},
 	{"database.statement_timeout_ms", 100, 2900, "database statement timeout in milliseconds"},
 	{"database.idle_in_transaction_timeout_ms", 1000, 60000, "database idle-in-transaction timeout in milliseconds"},
+	// Log rotation (REL-07). 0 MB turns it off; above 1024 MB a file is too big to open.
+	{"logging.structured.max_file_mb", 0, 1024, "size in MB at which a structured log file is rotated"},
+	{"logging.structured.max_files", 0, 20, "rotated structured log files kept per type"},
 }
 
 // plainTextSSLModes are PostgreSQL sslmode values that can send the connection unencrypted.

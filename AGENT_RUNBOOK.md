@@ -311,7 +311,7 @@ grep '"slow":true' storage/logs/query.log
 cat storage/logs/lifetime.log
 ```
 
-Pengaturan (env, default di `config/logging.go`): `LOG_PRINT` (salin ke stdout), `LOG_FILES` (tulis empat file; default `true`, image release `false`), `LOG_HTTP_BODIES` (default `true`, image release `false`), `LOG_MAX_BODY_BYTES` (default 8192), `LOG_SLOW_QUERY_MS` (default 200).
+Pengaturan (env, default di `config/logging.go`): `LOG_PRINT` (salin ke stdout), `LOG_FILES` (tulis empat file; default `true`, image release `false`), `LOG_MAX_FILE_MB` (ukuran rotasi per file, default 20, 0 mematikan rotasi; OPS-02), `LOG_MAX_FILES` (file hasil rotasi yang disimpan per tipe, default 3; namanya `activity.1.log`, `activity.2.log`, dan seterusnya, `.1` paling baru; tes yang membaca log harus membaca file rotasi juga), `LOG_HTTP_BODIES` (default `true`, image release `false`), `LOG_MAX_BODY_BYTES` (default 8192), `LOG_SLOW_QUERY_MS` (default 200).
 
 Aturan untuk kode baru:
 

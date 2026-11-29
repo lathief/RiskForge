@@ -1534,7 +1534,7 @@ Empat file JSON-lines di `storage/logs` (juga ke stdout bila `LOG_PRINT=true`), 
 | Pengaturan | Dev/test (Compose) | Image release (`Dockerfile`) |
 |---|---|---|
 | `LOG_HTTP_BODIES` | `true` (data sintetis, untuk debugging) | `false`: hanya header dan metadata |
-| `LOG_FILES` | `true`: empat file di `storage/logs` | `false`: keempat file terstruktur tidak ditulis (belum ada rotasi; RF-023 tidak menambahkannya); hanya log framework Goravel harian (`goravel-*.log`) |
+| `LOG_FILES` | `true`: empat file di `storage/logs`, diputar per ukuran sejak OPS-02 (`LOG_MAX_FILE_MB` 20, `LOG_MAX_FILES` 3, paling banyak sekitar 320 MB) | `false`: keempat file terstruktur tidak ditulis; hanya log framework Goravel harian (`goravel-*.log`) |
 | `LOG_PRINT` | `false` | `true`: semua entri ke stdout (`docker logs`) |
 
 **Body yang tidak pernah dicatat (review M3).** Request dan respons route `/api/v1/decisions...` membawa data keuangan pemohon dan keputusan yang dihasilkan. Sensor berbasis nama key tidak mengenali nilai seperti `monthly_income`, dan data dictionary dapat dikonfigurasi, sehingga seluruh body route itu diganti `{"_omitted":"sensitive_route"}` (`logging.BodyWithheld`) walaupun `LOG_HTTP_BODIES=true`. Tetap tercatat: pemanggil, route, status, durasi, `requestID`. Daftar ini adalah deny list; sejak RF-017 ia juga menahan `/api/v1/policy-versions/{id}/simulate` (Bagian 10.12), dan route berikutnya yang menerima data pemohon harus ditambahkan (`docs/BACKLOG.md` SEC-04).
@@ -1557,7 +1557,7 @@ Status: terimplementasi pada branch `feature/RF-023-observability-security`, di 
 **Kontrak.** Satu operasi baru (`getMetrics`); semua operasi yang dibatasi mendapat respons `429`, evaluate mendapat `503` untuk duplikat, dan aksi approval mendapat `APPROVAL_STATE_CONFLICT`. OpenAPI 0.20.0, 46 operasi, Postman diregenerasi.
 
 **Validasi M5 (Bagian 17.5, ADR 0028).** Load shedding `HTTP_MAX_IN_FLIGHT` (bawaan 64, 0 mematikan): di atas batas `503 SERVICE_BUSY` dengan `Retry-After: 1`, `/health/*` dikecualikan. Saat tabel limiter penuh, kunci baru berbagi satu bucket (bukan dilewatkan); alamat IPv6 dihitung per /64. Di balik proxy: `HTTP_PROXY_HEADER` dan `HTTP_TRUSTED_PROXIES`, start ditolak bila header tanpa proxy tepercaya. Metrics tambahan: `riskforge_rate_limiter_table_full_total`, `riskforge_requests_shed_total`, `riskforge_http_in_flight`.
-**Belum ada (disengaja).** Rotasi file log (image release tetap `LOG_FILES=false`, log ke stdout); TTL untuk error policy yang di-cache (REL-01); mewajibkan `step` pada aksi approval (M4-REL-04, mengubah kontrak); kode alasan stabil pada `POLICY_NOT_EVALUABLE` (M4-SEC-02); escape HTML pada JSON (M4-TOOL-02); tracing OpenTelemetry; alert; rate limit bersama antar instance.
+**Belum ada (disengaja).** Rotasi file log untuk image release (development diputar sejak OPS-02; image release tetap `LOG_FILES=false`, log ke stdout); TTL untuk error policy yang di-cache (REL-01); mewajibkan `step` pada aksi approval (M4-REL-04, mengubah kontrak); kode alasan stabil pada `POLICY_NOT_EVALUABLE` (M4-SEC-02); escape HTML pada JSON (M4-TOOL-02); tracing OpenTelemetry; alert; rate limit bersama antar instance.
 
 ---
 
@@ -1682,7 +1682,7 @@ Review independen kedua atas `fix/M1-hardening` (tanpa temuan severity high) men
 |---|---|
 | URL dengan escape tidak valid (`/%zz`) menjadi 500 karena pencatatan body memanggil `Origin()` yang panic. | Pembacaan body untuk log tahan panic; request tetap dirutekan (404 JSON). Unit test + verifikasi `curl`. |
 | Request yang timeout dicatat dengan status handler (mis. 200), dan panic setelah deadline hilang dari `error.log`. | Status yang dicatat `408` saat deadline lewat; panic setelah deadline ditulis oleh `ActivityLog`. Test HTTP nyata (3,5 detik). |
-| Body ikut dicatat di image release; file log tanpa rotasi. | Image release: `LOG_HTTP_BODIES=false`, `LOG_FILES=false`, stdout saja (15.4). |
+| Body ikut dicatat di image release; file log tanpa rotasi. | Image release: `LOG_HTTP_BODIES=false`, `LOG_FILES=false`, stdout saja (15.4). Rotasi per ukuran untuk development ditambahkan kemudian (OPS-02). |
 | Skrip generator me-mount seluruh repo (termasuk `.env.agent`) dengan akses jaringan; dependency tidak dikunci. | Lockfile `scripts/postman/package-lock.json` + `npm ci`, image Node dipin dengan digest, konversi `--network none` dengan mount sempit; integritas Swagger UI diverifikasi (sha512). |
 | Parity test hanya method+path. | Ditambah parameter spec vs koleksi, `x-required-permission` dikenal, serta uji perilaku nyata: operasi ber-`security` menolak anonim (401) dan permission sesuai matriks untuk setiap role (403). |
 | Bukti import Postman belum ada. | `scripts/smoke-postman.sh` menjalankan koleksi dengan Newman terhadap stack nyata (8/8). |

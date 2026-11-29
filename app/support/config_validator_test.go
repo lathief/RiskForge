@@ -25,6 +25,8 @@ func validValues() map[string]string {
 	values["database.pool.max_idle_conns"] = "10"
 	values["database.statement_timeout_ms"] = "2500"
 	values["database.idle_in_transaction_timeout_ms"] = "5000"
+	values["logging.structured.max_file_mb"] = "20"
+	values["logging.structured.max_files"] = "3"
 	for _, k := range []string{"login", "decision", "analysis"} {
 		values["ratelimit."+k+".per_minute"] = "60"
 		values["ratelimit."+k+".burst"] = "10"
@@ -180,6 +182,8 @@ func TestValidateConfigDatabaseBounds(t *testing.T) {
 		"database.pool.max_idle_conns":            {"-1", "91", ""},
 		"database.statement_timeout_ms":           {"99", "2901", "", "slow"},
 		"database.idle_in_transaction_timeout_ms": {"999", "60001", ""},
+		"logging.structured.max_file_mb":          {"-1", "1025", "", "big"},
+		"logging.structured.max_files":            {"-1", "21", ""},
 	}
 	for key, bad := range cases {
 		for _, v := range bad {
@@ -226,4 +230,12 @@ func TestValidateConfigDatabaseTLS(t *testing.T) {
 	for _, mode := range []string{"", "required", "TRUE", "verify_full"} {
 		assert.ErrorContains(t, check("local", mode), "DB_SSLMODE", "%q", mode)
 	}
+}
+
+func TestValidateConfigLogRotationMayBeSwitchedOff(t *testing.T) {
+	values := validValues()
+	values["logging.structured.max_file_mb"] = "0"
+	values["logging.structured.max_files"] = "0"
+	assert.NoError(t, ValidateConfig(func(k string) string { return values[k] }),
+		"0 is a valid value: no rotation, and no backups")
 }
