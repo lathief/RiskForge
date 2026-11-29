@@ -444,6 +444,15 @@ Run on branch `feature/M5-hardening` on 25 November 2026, in Compose (`golang:1.
 - **`./scripts/test.sh rf-test-ops05all --repeat 3`: ALL STEPS PASSED**, 919 passed, 0 failed, 26 packages (916 before; the 3 new are the build identity tests).
 - Not verified: a scheduled run on GitHub (the workflow exists only on this branch); CI does not pass `VERSION` and `COMMIT` yet, because nothing publishes an image (ARC-11, release workflow open).
 
+## OPS-06: OpenSSL in the release image (CVE-2026-124709), `fix/OPS-06-alpine-openssl`
+29 November 2026. Found by the `vulnerabilities-image` job of PR #17 (run 46259092509): Trivy reported `libcrypto3` and `libssl3` 3.5.9-r0, HIGH, CVE-2026-124709 (denial of service through a memory leak in QUIC stream handling), fixed in 3.5.9-r2. Not caused by the PR: the pinned base digest of `alpine:3.22` is unchanged, the advisory is new, and `main` has the same image.
+- Checked before the change: the newest `alpine:3.22` tag still resolves to the pinned digest (`sha256:4934...898f`, Alpine 3.22.8, 3.5.9-r0), and `alpine:3.24` (Dependabot PR #11) also ships 3.5.9-r0, so neither a digest refresh nor the upgrade to 3.24 removes it. The `v3.22/main` repository has 3.5.9-r2. The packages are required by `apk-tools`, `libapk2`, and busybox's `ssl_client`; the Go binary does not link OpenSSL (`CGO_ENABLED=0`).
+- Change: one line in the runtime stage of the `Dockerfile`, `apk add --no-cache 'libcrypto3>=3.5.9-r2' 'libssl3>=3.5.9-r2'`, which fails the build if the repository lacks the fix. To be deleted when the pinned base image contains the fix.
+- **`./scripts/vuln-check.sh --image`: no new finding**; Trivy `Total: 0 (HIGH: 0, CRITICAL: 0)` (2 HIGH before); govulncheck 3 found, 3 in the baseline.
+- **`./scripts/image-check.sh`: ok**; in the image `libcrypto3-3.5.9-r2`, `libssl3-3.5.9-r2`, uid 10001. **`./scripts/docs-check.sh`: ok.**
+- Not run: `test.sh`, `e2e.sh`, `contract-check.sh` (no Go code, contract, or Compose change; the Compose stack uses `golang:1.26-bookworm`, not this image).
+- Consequence: the runtime stage now depends on the Alpine package repository at build time, as the base image tag already did before the digest was pinned.
+
 ## Not verified yet
 
 | Item | Why | Planned in |
