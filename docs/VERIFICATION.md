@@ -429,6 +429,13 @@ Run on branch `feature/M5-hardening` on 25 November 2026, in Compose (`golang:1.
 - **`./scripts/e2e.sh`: first run `rf-live-ops03` failed** at "60 rapid diff requests were never limited"; **second run `rf-live-ops03b`: 130 checks passed, Postman smoke 46/46.** Not a regression: on a stack of the same code, 30 `diff` requests from one `curl` process (3.1 s) gave 22 `200` and 8 `429`, as designed (burst 20); 30 separate `curl` processes took 9.1 s and gave 28 and 2, because the bucket refills while Windows starts each process. The same behaviour was seen on the OPS-01 commit. Recorded as TST-14.
 - Not run: `vuln-check.sh` (`vuln.go.dev` unreachable; no dependency changed in this task); `migration-check.sh` (no migration changed). Not covered: a slow request in flight during the drain (the release image has no slow route).
 
+## OPS-04: the caller in one query (REL-08), `feature/OPS-04-single-principal-query`
+29 November 2026, Compose, Go 1.26.11, module caches filled with `GOPROXY=https://goproxy.io` and checked with `go mod verify` (see OPS-03). Changes: `app/modules/identity/infrastructure/user_repository.go` (one statement: the user row with its roles and approval scopes as `json_agg` subqueries), `tests/feature/principal_query_test.go` (new).
+- **`./scripts/test.sh rf-test-ops04all --repeat 3`: ALL STEPS PASSED**, 916 passed, 0 failed, 26 packages (914 before). `TestTheCallerIsLoadedWithOneQuery` reads the `query.log` entries of one `GET /auth/me` by request id and expects one statement; with the old repository restored it failed with 3 (user, roles, scopes). `TestTheSingleQueryReturnsEveryRoleAndScope` adds a role and a scope in the tables and sees both, sorted, on the next request, and each role once. The existing `TestRoleChangeTakesEffectWithoutNewToken` and `TestDisabledUserLosesAccessImmediately` still pass: the caller is still read on every request.
+- **`./scripts/e2e.sh --project rf-live-ops04`: 130 checks passed, Postman smoke 46/46.** **`./scripts/docs-check.sh`: ok.**
+- **Latency** (`docs/BENCHMARK.md`, section OPS-04): `GET /auth/me`, 300 requests on one keep-alive connection, one worker: p50 10.08 ms with three statements, 5.59 and 6.49 ms with one in two runs.
+- Not run: `benchmark.sh` (the measurement above is a single-worker `curl` run, not the standard table), `image-check.sh` and `migration-check.sh` (no image or schema change), `vuln-check.sh` (no dependency change; `vuln.go.dev` unreachable).
+
 ## Not verified yet
 
 | Item | Why | Planned in |
