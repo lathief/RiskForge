@@ -51,6 +51,9 @@ var boundedSettings = []intRange{
 	// Log rotation (REL-07). 0 MB turns it off; above 1024 MB a file is too big to open.
 	{"logging.structured.max_file_mb", 0, 1024, "size in MB at which a structured log file is rotated"},
 	{"logging.structured.max_files", 0, 20, "rotated structured log files kept per type"},
+	// Shutdown drain (REL-12). 10 s plus the 3 s request timeout still fits the 15 s stop grace
+	// period of compose.yaml; a longer wait would be cut by SIGKILL.
+	{"http.shutdown_drain_ms", 0, 10000, "milliseconds between SIGTERM and the HTTP server stopping"},
 }
 
 // plainTextSSLModes are PostgreSQL sslmode values that can send the connection unencrypted.

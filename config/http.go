@@ -62,6 +62,12 @@ func init() {
 		// only produces 408 for everybody (docs/STRESS.md). Health endpoints are exempt.
 		// 0 switches the limit off.
 		"max_in_flight": config.Env("HTTP_MAX_IN_FLIGHT", 64),
+		// Shutdown drain (REL-12): after SIGINT/SIGTERM, /health/ready answers 503 at once and the
+		// HTTP server keeps accepting requests for this many milliseconds before it stops, so a
+		// load balancer that polls readiness stops routing here first. 0 (the default) stops
+		// right after marking the process as draining. Keep it below the platform's stop grace
+		// period minus the 3 s request timeout (Compose: stop_grace_period 15s).
+		"shutdown_drain_ms": config.Env("SHUTDOWN_DRAIN_MS", 0),
 		// HTTPS Configuration
 		"tls": map[string]any{
 			// HTTPS Host

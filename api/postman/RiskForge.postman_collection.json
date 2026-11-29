@@ -233,7 +233,7 @@
               "_postman_previewlanguage": "text"
             },
             {
-              "name": "A dependency is unreachable. The cause is not disclosed.",
+              "name": "Not ready. `unavailable`: a dependency is unreachable; the cause is not disclosed.\n`draining`: the process received SIGTERM and is shutting down; it still answers the\nrequests it receives until `SHUTDOWN_DRAIN_MS` has passed, so stop routing to it.\n`/health/live` stays `200` while draining.",
               "originalRequest": {
                 "url": {
                   "path": [

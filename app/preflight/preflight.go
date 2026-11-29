@@ -18,7 +18,9 @@ import (
 )
 
 func init() {
-	if len(os.Args) >= 2 && os.Args[1] == "artisan" {
+	// artisan works before the configuration is complete, and healthcheck only probes a running
+	// instance (REL-12): neither starts the API.
+	if len(os.Args) >= 2 && (os.Args[1] == "artisan" || os.Args[1] == "healthcheck") {
 		return
 	}
 	// Under `go test` the binary is the test binary and os.Args[1] is a test flag; the check
