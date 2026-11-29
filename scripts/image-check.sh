@@ -56,7 +56,10 @@ env_args=(-e APP_KEY -e JWT_SECRET -e DB_PASSWORD -e APP_ENV=production -e APP_H
 
 echo "== build =="
 # GOPROXY from the environment reaches the build only when it is set (see the Dockerfile).
-docker build -q ${GOPROXY:+--build-arg "GOPROXY=$GOPROXY"} -t "$TAG" . >/dev/null || fail "docker build"
+# The build identity (ARC-11): a fixed test value, so the check below knows what to expect.
+BUILD_VERSION="check-$SUFFIX" BUILD_COMMIT="0123456789ab"
+docker build -q ${GOPROXY:+--build-arg "GOPROXY=$GOPROXY"} --build-arg "VERSION=$BUILD_VERSION" \
+  --build-arg "COMMIT=$BUILD_COMMIT" -t "$TAG" . >/dev/null || fail "docker build"
 size=$(docker image inspect "$TAG" --format '{{.Size}}')
 ok "the image builds from a clean context ($((size / 1024 / 1024)) MiB)"
 
@@ -64,6 +67,9 @@ echo "== contents and user =="
 uid=$(docker run --rm --entrypoint id "$TAG" -u)
 [ "$uid" != "0" ] || fail "the image runs as root"
 ok "the process runs as a non-root user (uid $uid)"
+configured=$(docker image inspect "$TAG" --format '{{.Config.User}}')
+[[ "$configured" =~ ^[1-9][0-9]*(:[0-9]+)?$ ]] || fail "USER is not numeric ($configured): runAsNonRoot cannot verify a name"
+ok "USER is numeric ($configured), so runAsNonRoot can verify it"
 listing=$(docker run --rm --entrypoint sh "$TAG" -c 'ls -A /www; ls -A /www/public 2>/dev/null')
 for forbidden in .env api swagger go.mod; do
   echo "$listing" | grep -qx "$forbidden" && fail "the image contains $forbidden"
@@ -136,6 +142,9 @@ ok "the security headers and the request id are set"
 get /metrics | grep -q "401" || fail "/metrics is open"
 ok "/metrics needs a token"
 docker logs "$APP" 2>&1 | grep -q '"event":"starting"' || fail "no structured lifetime event on stdout"
+docker logs "$APP" 2>&1 | grep '"event":"starting"' | grep -q "version=$BUILD_VERSION commit=$BUILD_COMMIT" \
+  || fail "the starting event does not carry the build identity: $(docker logs "$APP" 2>&1 | grep '"event":"starting"' | head -1)"
+ok "the starting event names the version and commit given to the build"
 docker logs "$APP" 2>&1 | grep -q '"requestID"' || fail "no structured activity entry on stdout"
 files=$(docker exec "$APP" sh -c 'ls /www/storage/logs' 2>/dev/null | grep -v '^goravel-' || true)
 [ -z "$files" ] || fail "the release image wrote log files: $files"

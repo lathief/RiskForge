@@ -436,6 +436,14 @@ Run on branch `feature/M5-hardening` on 25 November 2026, in Compose (`golang:1.
 - **Latency** (`docs/BENCHMARK.md`, section OPS-04): `GET /auth/me`, 300 requests on one keep-alive connection, one worker: p50 10.08 ms with three statements, 5.59 and 6.49 ms with one in two runs.
 - Not run: `benchmark.sh` (the measurement above is a single-worker `curl` run, not the standard table), `image-check.sh` and `migration-check.sh` (no image or schema change), `vuln-check.sh` (no dependency change; `vuln.go.dev` unreachable).
 
+## OPS-05: weekly vulnerability scan, build identity, numeric uid (REL-15, ARC-11 part), `feature/OPS-05-scheduled-scan-and-build-info`
+29 November 2026, Compose, Go 1.26.11. `proxy.golang.org` and `vuln.go.dev` were reachable again for this task, so no other proxy was used. Changes: `.github/workflows/scheduled-scan.yml` (new), `scripts/vuln-check.sh` (`--strict-baseline`, and a note when the baseline can be shortened), `app/support/build_info.go` (new: `Version`, `Commit`, values outside `[0-9A-Za-z._+-]` logged as `invalid`), `main.go` (the `starting` event carries them), `Dockerfile` (`ARG VERSION`, `ARG COMMIT`, `-X` flags; uid and gid 10001, `USER 10001:10001`), `scripts/image-check.sh`, `docs/CI.md`, `docs/SCRIPTS.md`.
+- **`./scripts/vuln-check.sh --strict-baseline`** with the real baseline: 3 found, 3 in the baseline, exit 0. With one fake line added to the baseline: without the flag exit 0 and the note "the baseline can be shortened"; with the flag exit 1 and "FAIL (--strict-baseline)". The baseline file was restored afterwards (no diff).
+- **actionlint 1.7.7 on every workflow: no finding.**
+- **`./scripts/image-check.sh`: ok.** New: `USER is numeric (10001:10001)`; the `starting` event names the `VERSION` and `COMMIT` given to the build.
+- **`./scripts/test.sh rf-test-ops05all --repeat 3`: ALL STEPS PASSED**, 919 passed, 0 failed, 26 packages (916 before; the 3 new are the build identity tests).
+- Not verified: a scheduled run on GitHub (the workflow exists only on this branch); CI does not pass `VERSION` and `COMMIT` yet, because nothing publishes an image (ARC-11, release workflow open).
+
 ## Not verified yet
 
 | Item | Why | Planned in |

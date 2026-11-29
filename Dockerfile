@@ -10,10 +10,19 @@ WORKDIR /build
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN go build -trimpath -ldflags "-s -w" -o main .
+# The build identity (ARC-11), shown in the `starting` event. It is passed in, not read from git:
+# the build context has no .git (.dockerignore), and on a CI runner .git belongs to another user.
+# A value outside [0-9A-Za-z._+-] is logged as "invalid" (app/support/build_info.go).
+ARG VERSION=dev
+ARG COMMIT=unknown
+RUN go build -trimpath \
+    -ldflags "-s -w -X github.com/lathief/RiskForge/app/support.Version=${VERSION} -X github.com/lathief/RiskForge/app/support.Commit=${COMMIT}" \
+    -o main .
 
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
-RUN addgroup -S app && adduser -S -G app app
+# A fixed numeric uid and gid (ARC-11), so a platform that checks runAsNonRoot can verify that the
+# image does not run as root without resolving a user name.
+RUN addgroup -S -g 10001 app && adduser -S -u 10001 -G app app
 WORKDIR /www
 COPY --from=builder /build/main /www/
 COPY --from=builder /build/public/ /www/public/
@@ -26,7 +35,7 @@ RUN mkdir -p /www/storage/logs && chown -R app:app /www/storage
 ENV LOG_PRINT=true \
     LOG_FILES=false \
     LOG_HTTP_BODIES=false
-USER app
+USER 10001:10001
 EXPOSE 3000
 # The binary probes its own /health/live (REL-12); the image has no curl. Liveness, not readiness:
 # a draining instance or one whose database is down is still a running process. start-period

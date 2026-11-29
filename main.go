@@ -44,8 +44,8 @@ func main() {
 		panic(err)
 	}
 
-	logger.Lifetime("starting", fmt.Sprintf("http=%s:%s",
-		facades.Config().GetString("http.host"), facades.Config().GetString("http.port")))
+	logger.Lifetime("starting", fmt.Sprintf("http=%s:%s %s",
+		facades.Config().GetString("http.host"), facades.Config().GetString("http.port"), support.BuildInfo()))
 
 	// Goravel shuts down on SIGINT/SIGTERM; record which signal started the shutdown.
 	signals := make(chan os.Signal, 1)
