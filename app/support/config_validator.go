@@ -41,12 +41,50 @@ var boundedSettings = []intRange{
 	{"ratelimit.decision.burst", 1, 10000, "decision burst per caller"},
 	{"ratelimit.analysis.per_minute", 1, 100000, "simulate, validate, diff, and review requests per minute per caller"},
 	{"ratelimit.analysis.burst", 1, 10000, "analysis burst per caller"},
+	// Database pool and session timeouts (REL-13). PostgreSQL allows 100 connections by default;
+	// 90 leaves room for a second tool or a migration. The statement timeout must stay below the
+	// 3 s request budget, or the database keeps working for a caller that has gone.
+	{"database.pool.max_open_conns", 1, 90, "open database connections per instance"},
+	{"database.pool.max_idle_conns", 0, 90, "idle database connections kept per instance"},
+	{"database.statement_timeout_ms", 100, 2900, "database statement timeout in milliseconds"},
+	{"database.idle_in_transaction_timeout_ms", 1000, 60000, "database idle-in-transaction timeout in milliseconds"},
+	// Log rotation (REL-07). 0 MB turns it off; above 1024 MB a file is too big to open.
+	{"logging.structured.max_file_mb", 0, 1024, "size in MB at which a structured log file is rotated"},
+	{"logging.structured.max_files", 0, 20, "rotated structured log files kept per type"},
+	// Shutdown drain (REL-12). 10 s plus the 3 s request timeout still fits the 15 s stop grace
+	// period of compose.yaml; a longer wait would be cut by SIGKILL.
+	{"http.shutdown_drain_ms", 0, 10000, "milliseconds between SIGTERM and the HTTP server stopping"},
+}
+
+// plainTextSSLModes are PostgreSQL sslmode values that can send the connection unencrypted.
+var plainTextSSLModes = map[string]bool{"disable": true, "allow": true, "prefer": true}
+
+// knownSSLModes are all values the driver accepts.
+var knownSSLModes = map[string]bool{
+	"disable": true, "allow": true, "prefer": true, "require": true, "verify-ca": true, "verify-full": true,
+}
+
+// validateDatabaseTLS refuses an unknown sslmode, and one that may send the connection in clear
+// text outside the disposable local and testing environments.
+func validateDatabaseTLS(sslmode, env string) error {
+	mode := strings.TrimSpace(sslmode)
+	if !knownSSLModes[mode] {
+		return fmt.Errorf("invalid configuration, database sslmode (DB_SSLMODE) must be one of disable, allow, prefer, require, verify-ca, verify-full")
+	}
+	if plainTextSSLModes[mode] && !LocalOrTesting(env) {
+		return fmt.Errorf("invalid configuration, DB_SSLMODE=%s may send data unencrypted; outside local and testing use require, verify-ca, or verify-full", mode)
+	}
+	return nil
 }
 
 // DocsAllowedIn reports whether Swagger UI and /openapi.yaml may be served in env.
 // The docs expose the full API surface and a try-it-out console, so they are a
 // development aid only (SYSTEM_DESIGN.md 5.6.1).
-func DocsAllowedIn(env string) bool {
+func DocsAllowedIn(env string) bool { return LocalOrTesting(env) }
+
+// LocalOrTesting reports whether env is one of the disposable environments (local, testing),
+// where development aids and an unencrypted database connection are acceptable.
+func LocalOrTesting(env string) bool {
 	switch strings.TrimSpace(env) {
 	case "local", "testing":
 		return true
@@ -136,12 +174,22 @@ func ValidateConfig(get func(key string) string) error {
 	if err := validateProxy(get("http.proxy_header_env"), get("http.trusted_proxy_env")); err != nil {
 		return err
 	}
+	if err := validateDatabaseTLS(get("database.connections.postgres.sslmode"), get("app.env")); err != nil {
+		return err
+	}
 	for _, s := range boundedSettings {
 		n, err := strconv.Atoi(strings.TrimSpace(get(s.key)))
 		if err != nil || n < s.min || n > s.max {
 			return fmt.Errorf("invalid configuration, %s (%s) must be an integer between %d and %d",
 				s.key, s.reason, s.min, s.max)
 		}
+	}
+	// The pool silently lowers the idle count to the open count; refuse the contradiction
+	// instead, so the configured numbers are the ones in effect.
+	idle, _ := strconv.Atoi(strings.TrimSpace(get("database.pool.max_idle_conns")))
+	open, _ := strconv.Atoi(strings.TrimSpace(get("database.pool.max_open_conns")))
+	if idle > open {
+		return fmt.Errorf("invalid configuration, database.pool.max_idle_conns (DB_MAX_IDLE_CONNS) must not exceed database.pool.max_open_conns (DB_MAX_OPEN_CONNS)")
 	}
 	return nil
 }

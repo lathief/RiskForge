@@ -14,7 +14,10 @@
 #   - `main artisan migrate` works in the image (the release has no Go toolchain);
 #   - with a valid configuration the API becomes ready, `/swagger` and `/openapi.yaml` do not exist,
 #     the response headers of RF-023 are set, the structured log goes to stdout and no log file is
-#     written, and a stop signal ends the process with exit code 0 and a `stopped` event.
+#     written, and a stop signal ends the process with exit code 0 and a `stopped` event;
+#   - the HEALTHCHECK (`main healthcheck`) reports healthy, and fails with a reason when nothing
+#     listens; after SIGTERM with SHUTDOWN_DRAIN_MS readiness answers 503 while the server still
+#     answers, and the process stops only after the drain (REL-12).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -52,7 +55,11 @@ env_args=(-e APP_KEY -e JWT_SECRET -e DB_PASSWORD -e APP_ENV=production -e APP_H
   -e DB_CONNECTION=postgres -e "DB_HOST=$DB" -e DB_PORT=5432 -e DB_DATABASE=riskforge -e DB_USERNAME=riskforge)
 
 echo "== build =="
-docker build -q -t "$TAG" . >/dev/null || fail "docker build"
+# GOPROXY from the environment reaches the build only when it is set (see the Dockerfile).
+# The build identity (ARC-11): a fixed test value, so the check below knows what to expect.
+BUILD_VERSION="check-$SUFFIX" BUILD_COMMIT="0123456789ab"
+docker build -q ${GOPROXY:+--build-arg "GOPROXY=$GOPROXY"} --build-arg "VERSION=$BUILD_VERSION" \
+  --build-arg "COMMIT=$BUILD_COMMIT" -t "$TAG" . >/dev/null || fail "docker build"
 size=$(docker image inspect "$TAG" --format '{{.Size}}')
 ok "the image builds from a clean context ($((size / 1024 / 1024)) MiB)"
 
@@ -60,6 +67,9 @@ echo "== contents and user =="
 uid=$(docker run --rm --entrypoint id "$TAG" -u)
 [ "$uid" != "0" ] || fail "the image runs as root"
 ok "the process runs as a non-root user (uid $uid)"
+configured=$(docker image inspect "$TAG" --format '{{.Config.User}}')
+[[ "$configured" =~ ^[1-9][0-9]*(:[0-9]+)?$ ]] || fail "USER is not numeric ($configured): runAsNonRoot cannot verify a name"
+ok "USER is numeric ($configured), so runAsNonRoot can verify it"
 listing=$(docker run --rm --entrypoint sh "$TAG" -c 'ls -A /www; ls -A /www/public 2>/dev/null')
 for forbidden in .env api swagger go.mod; do
   echo "$listing" | grep -qx "$forbidden" && fail "the image contains $forbidden"
@@ -81,6 +91,10 @@ status=0; out=$(docker run --rm -e APP_ENV=production -e APP_KEY="$APP_KEY" -e D
 [ "$status" != 0 ] || fail "a missing JWT secret and database settings exited with status 0"
 echo "$out" | grep -q "startup_failed" || fail "an incomplete configuration was not refused: $out"
 ok "an incomplete configuration is refused with a failure status"
+status=0; out=$(docker run --rm "${env_args[@]}" -e DB_SSLMODE=disable "$TAG" 2>&1) || status=$?
+[ "$status" != 0 ] || fail "DB_SSLMODE=disable in production exited with status 0"
+echo "$out" | grep -q "DB_SSLMODE" || fail "an unencrypted database connection in production was not refused: $(echo "$out" | head -3)"
+ok "production refuses a database connection that can be unencrypted, and the log says which setting"
 if echo "$out$(docker run --rm "${env_args[@]}" -e DOCS_ENABLED=true "$TAG" 2>&1 || true)" | grep -qF -e "$APP_KEY" -e "$JWT_SECRET" -e "$DB_PASSWORD"; then
   fail "a secret value was printed"
 fi
@@ -88,8 +102,13 @@ ok "no secret value appears in the output"
 
 echo "== database and migrations =="
 docker network create "$NET" >/dev/null
+# A production image defaults to sslmode=require (SEC-19), so the database must speak TLS. A
+# throwaway self-signed certificate is enough, because require encrypts but does not verify.
 docker run -d --name "$DB" --network "$NET" -e POSTGRES_DB=riskforge -e POSTGRES_USER=riskforge -e DB_PASSWORD \
-  -e POSTGRES_PASSWORD="$DB_PASSWORD" "$POSTGRES_IMAGE" >/dev/null
+  -e POSTGRES_PASSWORD="$DB_PASSWORD" --entrypoint sh "$POSTGRES_IMAGE" -c \
+  'openssl req -new -x509 -nodes -days 1 -subj /CN=db -keyout /tmp/server.key -out /tmp/server.crt 2>/dev/null \
+   && chown postgres:postgres /tmp/server.key /tmp/server.crt && chmod 600 /tmp/server.key \
+   && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/server.crt -c ssl_key_file=/tmp/server.key' >/dev/null
 for _ in $(seq 1 40); do
   docker exec "$DB" pg_isready -q -U riskforge -d riskforge >/dev/null 2>&1 && break
   sleep 2
@@ -108,6 +127,9 @@ for _ in $(seq 1 30); do
 done
 [ "$ready" = 1 ] || { docker logs "$APP" 2>&1 | tail -5; fail "the API did not become ready"; }
 ok "/health/ready answers ok against the database"
+tls=$(docker exec "$DB" psql -U riskforge -d riskforge -Atc "SELECT count(*) FROM pg_stat_ssl s JOIN pg_stat_activity a ON a.pid = s.pid WHERE s.ssl AND a.client_addr IS NOT NULL" 2>/dev/null || echo 0)
+[ "${tls:-0}" -gt 0 ] || fail "the API did not connect to the database over TLS"
+ok "the API connects to the database over TLS ($tls connections)"
 get() { docker exec "$APP" wget -S -q -O - "http://127.0.0.1:3000$1" 2>&1 || true; }
 get /swagger | grep -q "404" || fail "/swagger exists in the release image"
 get /openapi.yaml | grep -q "404" || fail "/openapi.yaml exists in the release image"
@@ -120,17 +142,66 @@ ok "the security headers and the request id are set"
 get /metrics | grep -q "401" || fail "/metrics is open"
 ok "/metrics needs a token"
 docker logs "$APP" 2>&1 | grep -q '"event":"starting"' || fail "no structured lifetime event on stdout"
+docker logs "$APP" 2>&1 | grep '"event":"starting"' | grep -q "version=$BUILD_VERSION commit=$BUILD_COMMIT" \
+  || fail "the starting event does not carry the build identity: $(docker logs "$APP" 2>&1 | grep '"event":"starting"' | head -1)"
+ok "the starting event names the version and commit given to the build"
 docker logs "$APP" 2>&1 | grep -q '"requestID"' || fail "no structured activity entry on stdout"
 files=$(docker exec "$APP" sh -c 'ls /www/storage/logs' 2>/dev/null | grep -v '^goravel-' || true)
 [ -z "$files" ] || fail "the release image wrote log files: $files"
 ok "the structured logs go to stdout and no log file is written"
+
+echo "== healthcheck =="
+health=""
+for _ in $(seq 1 40); do
+  health=$(docker inspect "$APP" --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}')
+  [ "$health" = healthy ] && break
+  sleep 1
+done
+[ "$health" = healthy ] || fail "the HEALTHCHECK did not report healthy (status: ${health:-none})"
+ok "the image declares a HEALTHCHECK and the binary's own probe reports healthy"
+status=0; docker exec "$APP" /www/main healthcheck >/dev/null 2>&1 || status=$?
+[ "$status" = 0 ] || fail "main healthcheck exited with $status against a live instance"
+status=0; out=$(docker exec -e APP_PORT=3999 "$APP" /www/main healthcheck 2>&1) || status=$?
+[ "$status" != 0 ] || fail "main healthcheck exited 0 with nothing listening on the port"
+echo "$out" | grep -q "^healthcheck:" || fail "the failed probe does not say why: $out"
+ok "main healthcheck fails with a reason when nothing answers"
 
 echo "== graceful stop =="
 docker stop -t 15 "$APP" >/dev/null
 code=$(docker inspect "$APP" --format '{{.State.ExitCode}}')
 [ "$code" = "0" ] || fail "the API exited with code $code after SIGTERM"
 docker logs "$APP" 2>&1 | grep -q '"event":"stopped"' || fail "no stopped event after SIGTERM"
-ok "SIGTERM ends the process with exit code 0 and a stopped event"
+docker logs "$APP" 2>&1 | grep -q '"event":"draining"' || fail "no draining event after SIGTERM"
+ok "SIGTERM ends the process with exit code 0, a draining and a stopped event"
+
+echo "== drain before stop (SHUTDOWN_DRAIN_MS) =="
+docker rm -f "$APP" >/dev/null
+docker run -d --name "$APP" --network "$NET" "${env_args[@]}" -e SHUTDOWN_DRAIN_MS=5000 "$TAG" >/dev/null
+ready=0
+for _ in $(seq 1 30); do
+  if docker exec "$APP" wget -q -O - http://127.0.0.1:3000/health/ready 2>/dev/null | grep -q '"status":"ok"'; then ready=1; break; fi
+  sleep 1
+done
+[ "$ready" = 1 ] || { docker logs "$APP" 2>&1 | tail -5; fail "the second API did not become ready"; }
+start=$(date +%s)
+docker kill -s TERM "$APP" >/dev/null
+sleep 1
+during_ready=$(get /health/ready)
+during_live=$(get /health/live)
+echo "$during_ready" | grep -q "HTTP/1.1 503" || fail "readiness was not 503 while draining: $(echo "$during_ready" | head -3)"
+echo "$during_live" | grep -q "HTTP/1.1 200" || fail "the server stopped accepting requests during the drain"
+ok "after SIGTERM readiness answers 503 and the server still answers requests"
+for _ in $(seq 1 20); do
+  [ "$(docker inspect "$APP" --format '{{.State.Running}}')" = false ] && break
+  sleep 1
+done
+elapsed=$(( $(date +%s) - start ))
+[ "$(docker inspect "$APP" --format '{{.State.Running}}')" = false ] || fail "the API did not stop after the drain"
+code=$(docker inspect "$APP" --format '{{.State.ExitCode}}')
+[ "$code" = "0" ] || fail "the API exited with code $code after the drain"
+[ "$elapsed" -ge 5 ] || fail "the API stopped after ${elapsed}s, before the 5 s drain"
+docker logs "$APP" 2>&1 | grep -q '"event":"stopped"' || fail "no stopped event after the drain"
+ok "the process waits the drain (${elapsed}s for 5 s), then stops with exit code 0"
 
 echo
 echo "image check: ok"

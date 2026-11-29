@@ -2,14 +2,33 @@
 # Base images are pinned by digest; refresh them deliberately (docker pull + inspect RepoDigests).
 FROM golang:1.26-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS builder
 ENV CGO_ENABLED=0
+# Go's default module proxy. A network that cannot reach it may pass another one
+# (docker build --build-arg GOPROXY=...); every module is still checked against go.sum.
+ARG GOPROXY=https://proxy.golang.org,direct
+ENV GOPROXY=${GOPROXY}
 WORKDIR /build
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN go build -trimpath -ldflags "-s -w" -o main .
+# The build identity (ARC-11), shown in the `starting` event. It is passed in, not read from git:
+# the build context has no .git (.dockerignore), and on a CI runner .git belongs to another user.
+# A value outside [0-9A-Za-z._+-] is logged as "invalid" (app/support/build_info.go).
+ARG VERSION=dev
+ARG COMMIT=unknown
+RUN go build -trimpath \
+    -ldflags "-s -w -X github.com/lathief/RiskForge/app/support.Version=${VERSION} -X github.com/lathief/RiskForge/app/support.Commit=${COMMIT}" \
+    -o main .
 
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
-RUN addgroup -S app && adduser -S -G app app
+# OpenSSL fix ahead of the base image (OPS-06): CVE-2026-124709 (HIGH, QUIC stream memory leak) is
+# fixed in 3.5.9-r2, and the newest alpine:3.22 image (same digest as above) and alpine:3.24 still
+# ship 3.5.9-r0. The Go binary does not link OpenSSL; apk-tools and busybox's ssl_client do. The
+# minimum version makes the build fail rather than ship the old package if the repository lacks
+# the fix. Delete this line when the pinned base image already contains 3.5.9-r2 or later.
+RUN apk add --no-cache 'libcrypto3>=3.5.9-r2' 'libssl3>=3.5.9-r2'
+# A fixed numeric uid and gid (ARC-11), so a platform that checks runAsNonRoot can verify that the
+# image does not run as root without resolving a user name.
+RUN addgroup -S -g 10001 app && adduser -S -u 10001 -G app app
 WORKDIR /www
 COPY --from=builder /build/main /www/
 COPY --from=builder /build/public/ /www/public/
@@ -17,10 +36,15 @@ COPY --from=builder /build/public/ /www/public/
 # the directory must be writable by the non-root user.
 RUN mkdir -p /www/storage/logs && chown -R app:app /www/storage
 # RiskForge's structured logs go to stdout only (`docker logs`): the activity/error/lifetime/
-# query files have no rotation yet (RF-023), and request/response bodies are not logged.
+# query files are not written (they are rotated since OPS-02, but a container should log to stdout
+# and leave retention to the platform), and request/response bodies are not logged.
 ENV LOG_PRINT=true \
     LOG_FILES=false \
     LOG_HTTP_BODIES=false
-USER app
+USER 10001:10001
 EXPOSE 3000
+# The binary probes its own /health/live (REL-12); the image has no curl. Liveness, not readiness:
+# a draining instance or one whose database is down is still a running process. start-period
+# covers the boot; the probe itself gives up after 2 s.
+HEALTHCHECK --interval=10s --timeout=3s --start-period=15s --retries=3 CMD ["/www/main", "healthcheck"]
 ENTRYPOINT ["/www/main"]

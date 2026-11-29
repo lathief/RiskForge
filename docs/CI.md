@@ -1,6 +1,6 @@
 # CI/CD and local run
 
-What the pipeline checks, how to run the same checks on your machine, and what to do when one fails. The design is `SYSTEM_DESIGN.md` 16.4 and [ADR 0026](adr/0026-ci-pipeline-and-quality-gates.md). The workflow is `.github/workflows/ci.yml`.
+What the pipeline checks, how to run the same checks on your machine, and what to do when one fails. The design is `SYSTEM_DESIGN.md` 16.4 and [ADR 0026](adr/0026-ci-pipeline-and-quality-gates.md). The workflow is `.github/workflows/ci.yml`; a weekly vulnerability scan runs from `.github/workflows/scheduled-scan.yml` (see the baseline section).
 
 ## The idea
 
@@ -54,6 +54,8 @@ The first `govulncheck` scan of this repository (RF-025) found 26 reachable vuln
 - All 3 are in the OpenTelemetry log signal. Their fixes need `go.opentelemetry.io/otel/log` v0.21 or later, and Goravel v1.18.1, the latest release, does not compile with that API. The telemetry exporters are not enabled. A Goravel release after v1.18.1 removes them (BACKLOG SEC-15).
 
 The pipeline blocks new findings and keeps these visible. Dependabot opens the pull requests (`.github/dependabot.yml`) and each goes through this pipeline.
+
+**Weekly scan (OPS-05, REL-15).** `.github/workflows/scheduled-scan.yml` runs the two vulnerability jobs every Monday at 03:17 UTC, and on demand (`workflow_dispatch`), with `./scripts/vuln-check.sh --strict-baseline`. Without the flag a line of the baseline that the scan no longer finds is only printed; with it the run fails, so an upstream fix (a Goravel release that removes SEC-15) is noticed within a week and the line is deleted. It is a separate workflow so that `ci.yml` and the status `CI passed` stay as they are. A red scheduled run blocks nothing; it is a notice to the repository owner, who reruns `./scripts/vuln-check.sh --strict-baseline` locally and fixes the dependency or the baseline in a pull request.
 
 ## Known limits
 

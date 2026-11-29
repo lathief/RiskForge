@@ -1,0 +1,42 @@
+# Weekly vulnerability scan (REL-15, docs/CI.md). A new advisory, or an upstream fix that makes a
+# line of scripts/vuln-baseline.txt unnecessary (SEC-15), is noticed without waiting for a code
+# change. It runs only the two scans of ci.yml, with --strict-baseline, so a baseline that can be
+# shortened turns the run red. Nothing is built for release, deployed, or pushed.
+name: Scheduled vulnerability scan
+
+on:
+  schedule:
+    # Mondays 03:17 UTC (10:17 in Jakarta); an odd minute avoids the start-of-hour queue.
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: scheduled-scan
+  cancel-in-progress: false
+
+# Read only, no secrets, like ci.yml.
+permissions:
+  contents: read
+
+jobs:
+  vulnerabilities:
+    name: Known vulnerabilities (Go code), strict baseline
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: govulncheck against scripts/vuln-baseline.txt; fail on a new finding or a stale line
+        run: ./scripts/vuln-check.sh --strict-baseline
+
+  vulnerabilities-image:
+    name: Known vulnerabilities (release image), strict baseline
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Trivy on the OS packages of the image, and govulncheck again
+        run: ./scripts/vuln-check.sh --image --strict-baseline

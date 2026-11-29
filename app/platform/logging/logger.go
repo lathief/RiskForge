@@ -33,6 +33,10 @@ type Config struct {
 	Env     string
 	// Dir holds the four log files. Empty disables file output.
 	Dir string
+	// MaxFileBytes is the size at which a log file is rotated (REL-07); 0 turns rotation off.
+	MaxFileBytes int64
+	// MaxBackups is how many rotated files are kept per log type (<type>.1.log is the newest).
+	MaxBackups int
 	// Stdout mirrors every entry to standard output (for `docker logs`).
 	Stdout bool
 	// LogHTTPBodies includes redacted request/response bodies in activity.log.
@@ -48,11 +52,12 @@ type Logger struct {
 	cfg   Config
 	mu    sync.Mutex
 	sinks map[string]io.Writer
-	files []*os.File
+	files []io.Closer
 	now   func() time.Time
 }
 
-// New opens (or creates) the log files in cfg.Dir in append mode.
+// New opens (or creates) the log files in cfg.Dir in append mode. A file that already exceeds
+// MaxFileBytes is rotated by its first write.
 func New(cfg Config) (*Logger, error) {
 	if cfg.MaxBodyBytes <= 0 {
 		cfg.MaxBodyBytes = 8 * 1024
@@ -64,7 +69,7 @@ func New(cfg Config) (*Logger, error) {
 			if err := os.MkdirAll(cfg.Dir, 0o750); err != nil {
 				return nil, fmt.Errorf("create log dir: %w", err)
 			}
-			f, err := os.OpenFile(filepath.Join(cfg.Dir, t+".log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o640)
+			f, err := openRotating(filepath.Join(cfg.Dir, t+".log"), cfg.MaxFileBytes, cfg.MaxBackups)
 			if err != nil {
 				_ = l.Close()
 				return nil, fmt.Errorf("open %s.log: %w", t, err)

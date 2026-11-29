@@ -441,6 +441,7 @@ volumes:
 - Bind mount source (`./:/workspace`) bersifat writeable karena tujuan agent adalah mengubah codebase. Jadi Compose mengisolasi **runtime, dependency, dan data test**, bukan memberikan perlindungan dari agent yang tidak dipercaya.
 - Docker socket tidak dipasang dalam container. Docker Engine tetap harus berjalan di host; untuk sandbox keamanan agent yang tidak tepercaya gunakan VM/remote disposable workspace.
 - `APP_KEY`, `DB_PASSWORD`, `JWT_SECRET`, dan `DEMO_USER_PASSWORD` harus acak di file `.env.agent` yang diabaikan Git (dibuat oleh `scripts/init-agent-env.sh`); nilai contoh di `.env.agent.example` **bukan** credential sungguhan. Jangan jalankan untuk data sensitif nyata.
+- Koneksi database (OPS-01): `DB_SSLMODE` default `disable` hanya untuk `APP_ENV` `local` dan `testing`, dan `require` di tempat lain; `disable`, `allow`, dan `prefer` ditolak saat start di luar dua environment itu. Pool diatur `DB_MAX_OPEN_CONNS` (1 sampai 90, default 64) dan `DB_MAX_IDLE_CONNS`; `DB_STATEMENT_TIMEOUT_MS` (100 sampai 2900, default 2500) dan `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS` dikirim bersama connection string dan tidak berlaku untuk perintah `artisan`. Daftar lengkap ada di `.env.example`.
 - Pin image tags/digests setelah environment berhasil diboot dan diverifikasi; pastikan versi yang dipakai kompatibel dengan scaffold aktual.
 
 #### 5.5.2 Alur kerja agent (sebelum satu tiket dimulai)
@@ -1499,7 +1500,7 @@ sequenceDiagram
 - Gunakan transaksi untuk state transitions dengan concurrency guards (`SELECT ... FOR UPDATE` atau optimistic versioning sesuai case).
 - Docker isolation untuk agent/testing harus menggunakan Compose project name unik; tidak ada database/credential sharing dengan host secara default.
 - HTTP timeout dan request cancellation harus ditangani secara eksplisit pada Goravel + Fiber driver; jangan berasumsi perilaku `net/http` sama dengan Fiber/fasthttp. Propagasi cancellation/deadline ke operasi DB dengan cara yang didukung versi framework/driver, lalu verifikasi lewat integration tests.
-- Graceful shutdown: hentikan request baru, beri waktu in-flight request menyelesaikan atau gagal bersih.
+- Graceful shutdown: hentikan request baru, beri waktu in-flight request menyelesaikan atau gagal bersih. Sejak OPS-03 (REL-12): runner `riskforge:drain` (prioritas shutdown -100, sebelum server HTTP yang berprioritas 0) menandai proses `draining` saat SIGINT/SIGTERM, sehingga `/health/ready` langsung menjawab `503 {"status":"draining"}` sementara `/health/live` tetap 200. Runner itu lalu menunggu `SHUTDOWN_DRAIN_MS` (0 sampai 10000, default 0) sebelum server HTTP dihentikan, dan Fiber menyelesaikan request yang sudah diterima. Image release punya `HEALTHCHECK` yang memanggil `main healthcheck` (memeriksa `/health/live`, tanpa boot aplikasi).
 - Proses tanpa konfigurasi wajib tidak boleh tampak selesai normal: tanpa `APP_KEY` server menolak start dengan status 1 (RF-025, `app/preflight`; Goravel sendiri keluar dengan status 0), dan konfigurasi tidak lengkap atau docs yang menyala di production panic dengan status bukan nol (`app/support`).
 - In-memory cache boleh hilang saat restart; aplikasi bisa memuat ulang policy dari DB.
 - Tidak ada best-effort audit untuk successful decisions; persistensi audit yang wajib harus satu durability boundary dengan result.
@@ -1510,7 +1511,7 @@ sequenceDiagram
 |---|---|
 | Logs | `request_id`, `decision_id`, `product_code`, `policy_version`, `error_code` (tanpa PII). Pada image release body request/response **tidak** dicatat (`LOG_HTTP_BODIES=false`). Default kode adalah `true`, untuk dev/test dengan data sintetis saja; body dicatat setelah redaksi (15.4). |
 | Metrics | `decision_requests_total{outcome}`, `decision_duration_seconds`, `approval_actions_total`, `policy_publish_total`. Diimplementasikan di RF-023 (Bagian 15.5) dengan awalan `riskforge_`, di `GET /metrics`. |
-| Health | `/health/live`, `/health/ready` dan DB connectivity. |
+| Health | `/health/live`, `/health/ready` dan DB connectivity; `ready` menjawab `503 draining` setelah SIGTERM (OPS-03). |
 | Trace | correlation ID dari API hingga DB operations; OpenTelemetry opsional bila sederhana. |
 
 **Performance:** jangan mengklaim "latency 1ms" tanpa benchmark. Ukur secara terpisah **engine-only latency** dan **end-to-end HTTP+DB latency** dengan dataset dan spesifikasi hardware yang dicantumkan. Target awal adalah correctness; performance SLO difinalisasi setelah baseline benchmark.
@@ -1533,7 +1534,7 @@ Empat file JSON-lines di `storage/logs` (juga ke stdout bila `LOG_PRINT=true`), 
 | Pengaturan | Dev/test (Compose) | Image release (`Dockerfile`) |
 |---|---|---|
 | `LOG_HTTP_BODIES` | `true` (data sintetis, untuk debugging) | `false`: hanya header dan metadata |
-| `LOG_FILES` | `true`: empat file di `storage/logs` | `false`: keempat file terstruktur tidak ditulis (belum ada rotasi; RF-023 tidak menambahkannya); hanya log framework Goravel harian (`goravel-*.log`) |
+| `LOG_FILES` | `true`: empat file di `storage/logs`, diputar per ukuran sejak OPS-02 (`LOG_MAX_FILE_MB` 20, `LOG_MAX_FILES` 3, paling banyak sekitar 320 MB) | `false`: keempat file terstruktur tidak ditulis; hanya log framework Goravel harian (`goravel-*.log`) |
 | `LOG_PRINT` | `false` | `true`: semua entri ke stdout (`docker logs`) |
 
 **Body yang tidak pernah dicatat (review M3).** Request dan respons route `/api/v1/decisions...` membawa data keuangan pemohon dan keputusan yang dihasilkan. Sensor berbasis nama key tidak mengenali nilai seperti `monthly_income`, dan data dictionary dapat dikonfigurasi, sehingga seluruh body route itu diganti `{"_omitted":"sensitive_route"}` (`logging.BodyWithheld`) walaupun `LOG_HTTP_BODIES=true`. Tetap tercatat: pemanggil, route, status, durasi, `requestID`. Daftar ini adalah deny list; sejak RF-017 ia juga menahan `/api/v1/policy-versions/{id}/simulate` (Bagian 10.12), dan route berikutnya yang menerima data pemohon harus ditambahkan (`docs/BACKLOG.md` SEC-04).
@@ -1556,7 +1557,7 @@ Status: terimplementasi pada branch `feature/RF-023-observability-security`, di 
 **Kontrak.** Satu operasi baru (`getMetrics`); semua operasi yang dibatasi mendapat respons `429`, evaluate mendapat `503` untuk duplikat, dan aksi approval mendapat `APPROVAL_STATE_CONFLICT`. OpenAPI 0.20.0, 46 operasi, Postman diregenerasi.
 
 **Validasi M5 (Bagian 17.5, ADR 0028).** Load shedding `HTTP_MAX_IN_FLIGHT` (bawaan 64, 0 mematikan): di atas batas `503 SERVICE_BUSY` dengan `Retry-After: 1`, `/health/*` dikecualikan. Saat tabel limiter penuh, kunci baru berbagi satu bucket (bukan dilewatkan); alamat IPv6 dihitung per /64. Di balik proxy: `HTTP_PROXY_HEADER` dan `HTTP_TRUSTED_PROXIES`, start ditolak bila header tanpa proxy tepercaya. Metrics tambahan: `riskforge_rate_limiter_table_full_total`, `riskforge_requests_shed_total`, `riskforge_http_in_flight`.
-**Belum ada (disengaja).** Rotasi file log (image release tetap `LOG_FILES=false`, log ke stdout); TTL untuk error policy yang di-cache (REL-01); mewajibkan `step` pada aksi approval (M4-REL-04, mengubah kontrak); kode alasan stabil pada `POLICY_NOT_EVALUABLE` (M4-SEC-02); escape HTML pada JSON (M4-TOOL-02); tracing OpenTelemetry; alert; rate limit bersama antar instance.
+**Belum ada (disengaja).** Rotasi file log untuk image release (development diputar sejak OPS-02; image release tetap `LOG_FILES=false`, log ke stdout); TTL untuk error policy yang di-cache (REL-01); mewajibkan `step` pada aksi approval (M4-REL-04, mengubah kontrak); kode alasan stabil pada `POLICY_NOT_EVALUABLE` (M4-SEC-02); escape HTML pada JSON (M4-TOOL-02); tracing OpenTelemetry; alert; rate limit bersama antar instance.
 
 ---
 
@@ -1600,7 +1601,7 @@ Status: terimplementasi pada branch `feature/RF-024-tests-benchmark`, di atas RF
 
 **Benchmark.** `scripts/benchmark.sh` mengukur terpisah (a) *engine-only*: benchmark Go untuk evaluasi policy, hash idempotency, metrics, dan limiter (`go test -bench`, tanpa HTTP dan database) dan (b) *end-to-end* HTTP + database: `scripts/bench/load.js` di container Node pada jaringan project, dengan konkurensi 1, 8, dan 32 untuk health, `auth/me`, evaluate (key baru dan replay), baca decision, dan simulate, dilaporkan sebagai req/s, rata-rata, p50, p95, p99, dan maksimum, ditambah puncak CPU dan memori container. Hasil, spesifikasi mesin, dataset, dan cara membacanya ada di `docs/BENCHMARK.md`. Angka itu adalah baseline pembanding pada satu mesin, bukan klaim kapasitas atau SLO.
 
-**Temuan.** (1) `test.sh` menemukan file `policy/domain/diff.go` (RF-021) yang tidak `gofmt` bersih; diperbaiki. (2) Biaya terbesar per request adalah round trip database (sekitar 1,5 ms per query antar container di Docker Desktop; satu request terautentikasi menjalankan tiga query untuk memuat pemanggil), bukan engine policy (25 sampai 60 µs): REL-08. (3) Log file dev menurunkan throughput route termurah menjadi seperlima dan membuat route berdatabase 1,5 sampai 1,8 kali lebih lambat: REL-07.
+**Temuan.** (1) `test.sh` menemukan file `policy/domain/diff.go` (RF-021) yang tidak `gofmt` bersih; diperbaiki. (2) Biaya terbesar per request adalah round trip database (sekitar 1,5 ms per query antar container di Docker Desktop; satu request terautentikasi menjalankan tiga query untuk memuat pemanggil), bukan engine policy (25 sampai 60 µs): REL-08. Sejak OPS-04 pemanggil dimuat dengan satu query (`json_agg` per peran dan scope, tetap dibaca setiap request); p50 `GET /auth/me` turun dari sekitar 10 ms ke 5,6 sampai 6,5 ms. (3) Log file dev menurunkan throughput route termurah menjadi seperlima dan membuat route berdatabase 1,5 sampai 1,8 kali lebih lambat: REL-07.
 
 **Belum ada (disengaja).** *(Menjalankan semua skrip ini di CI ditambahkan di RF-025, Bagian 16.4.)* Anggaran latensi atau gerbang performa (belum ada SLO, Bagian 15.3); benchmark login, publish, dan database besar; beberapa instance; optimasi hasil temuan di atas.
 
@@ -1681,7 +1682,7 @@ Review independen kedua atas `fix/M1-hardening` (tanpa temuan severity high) men
 |---|---|
 | URL dengan escape tidak valid (`/%zz`) menjadi 500 karena pencatatan body memanggil `Origin()` yang panic. | Pembacaan body untuk log tahan panic; request tetap dirutekan (404 JSON). Unit test + verifikasi `curl`. |
 | Request yang timeout dicatat dengan status handler (mis. 200), dan panic setelah deadline hilang dari `error.log`. | Status yang dicatat `408` saat deadline lewat; panic setelah deadline ditulis oleh `ActivityLog`. Test HTTP nyata (3,5 detik). |
-| Body ikut dicatat di image release; file log tanpa rotasi. | Image release: `LOG_HTTP_BODIES=false`, `LOG_FILES=false`, stdout saja (15.4). |
+| Body ikut dicatat di image release; file log tanpa rotasi. | Image release: `LOG_HTTP_BODIES=false`, `LOG_FILES=false`, stdout saja (15.4). Rotasi per ukuran untuk development ditambahkan kemudian (OPS-02). |
 | Skrip generator me-mount seluruh repo (termasuk `.env.agent`) dengan akses jaringan; dependency tidak dikunci. | Lockfile `scripts/postman/package-lock.json` + `npm ci`, image Node dipin dengan digest, konversi `--network none` dengan mount sempit; integritas Swagger UI diverifikasi (sha512). |
 | Parity test hanya method+path. | Ditambah parameter spec vs koleksi, `x-required-permission` dikenal, serta uji perilaku nyata: operasi ber-`security` menolak anonim (401) dan permission sesuai matriks untuk setiap role (403). |
 | Bukti import Postman belum ada. | `scripts/smoke-postman.sh` menjalankan koleksi dengan Newman terhadap stack nyata (8/8). |
