@@ -1500,7 +1500,7 @@ sequenceDiagram
 - Gunakan transaksi untuk state transitions dengan concurrency guards (`SELECT ... FOR UPDATE` atau optimistic versioning sesuai case).
 - Docker isolation untuk agent/testing harus menggunakan Compose project name unik; tidak ada database/credential sharing dengan host secara default.
 - HTTP timeout dan request cancellation harus ditangani secara eksplisit pada Goravel + Fiber driver; jangan berasumsi perilaku `net/http` sama dengan Fiber/fasthttp. Propagasi cancellation/deadline ke operasi DB dengan cara yang didukung versi framework/driver, lalu verifikasi lewat integration tests.
-- Graceful shutdown: hentikan request baru, beri waktu in-flight request menyelesaikan atau gagal bersih.
+- Graceful shutdown: hentikan request baru, beri waktu in-flight request menyelesaikan atau gagal bersih. Sejak OPS-03 (REL-12): runner `riskforge:drain` (prioritas shutdown -100, sebelum server HTTP yang berprioritas 0) menandai proses `draining` saat SIGINT/SIGTERM, sehingga `/health/ready` langsung menjawab `503 {"status":"draining"}` sementara `/health/live` tetap 200. Runner itu lalu menunggu `SHUTDOWN_DRAIN_MS` (0 sampai 10000, default 0) sebelum server HTTP dihentikan, dan Fiber menyelesaikan request yang sudah diterima. Image release punya `HEALTHCHECK` yang memanggil `main healthcheck` (memeriksa `/health/live`, tanpa boot aplikasi).
 - Proses tanpa konfigurasi wajib tidak boleh tampak selesai normal: tanpa `APP_KEY` server menolak start dengan status 1 (RF-025, `app/preflight`; Goravel sendiri keluar dengan status 0), dan konfigurasi tidak lengkap atau docs yang menyala di production panic dengan status bukan nol (`app/support`).
 - In-memory cache boleh hilang saat restart; aplikasi bisa memuat ulang policy dari DB.
 - Tidak ada best-effort audit untuk successful decisions; persistensi audit yang wajib harus satu durability boundary dengan result.
@@ -1511,7 +1511,7 @@ sequenceDiagram
 |---|---|
 | Logs | `request_id`, `decision_id`, `product_code`, `policy_version`, `error_code` (tanpa PII). Pada image release body request/response **tidak** dicatat (`LOG_HTTP_BODIES=false`). Default kode adalah `true`, untuk dev/test dengan data sintetis saja; body dicatat setelah redaksi (15.4). |
 | Metrics | `decision_requests_total{outcome}`, `decision_duration_seconds`, `approval_actions_total`, `policy_publish_total`. Diimplementasikan di RF-023 (Bagian 15.5) dengan awalan `riskforge_`, di `GET /metrics`. |
-| Health | `/health/live`, `/health/ready` dan DB connectivity. |
+| Health | `/health/live`, `/health/ready` dan DB connectivity; `ready` menjawab `503 draining` setelah SIGTERM (OPS-03). |
 | Trace | correlation ID dari API hingga DB operations; OpenTelemetry opsional bila sederhana. |
 
 **Performance:** jangan mengklaim "latency 1ms" tanpa benchmark. Ukur secara terpisah **engine-only latency** dan **end-to-end HTTP+DB latency** dengan dataset dan spesifikasi hardware yang dicantumkan. Target awal adalah correctness; performance SLO difinalisasi setelah baseline benchmark.

@@ -2,6 +2,10 @@
 # Base images are pinned by digest; refresh them deliberately (docker pull + inspect RepoDigests).
 FROM golang:1.26-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS builder
 ENV CGO_ENABLED=0
+# Go's default module proxy. A network that cannot reach it may pass another one
+# (docker build --build-arg GOPROXY=...); every module is still checked against go.sum.
+ARG GOPROXY=https://proxy.golang.org,direct
+ENV GOPROXY=${GOPROXY}
 WORKDIR /build
 COPY go.mod go.sum ./
 RUN go mod download
@@ -24,4 +28,8 @@ ENV LOG_PRINT=true \
     LOG_HTTP_BODIES=false
 USER app
 EXPOSE 3000
+# The binary probes its own /health/live (REL-12); the image has no curl. Liveness, not readiness:
+# a draining instance or one whose database is down is still a running process. start-period
+# covers the boot; the probe itself gives up after 2 s.
+HEALTHCHECK --interval=10s --timeout=3s --start-period=15s --retries=3 CMD ["/www/main", "healthcheck"]
 ENTRYPOINT ["/www/main"]

@@ -27,6 +27,7 @@ import (
 	simulationapp "github.com/lathief/RiskForge/app/modules/simulation/application"
 	simulationinfra "github.com/lathief/RiskForge/app/modules/simulation/infrastructure"
 	"github.com/lathief/RiskForge/app/platform/database"
+	"github.com/lathief/RiskForge/app/platform/lifecycle"
 	"github.com/lathief/RiskForge/app/platform/logging"
 	"github.com/lathief/RiskForge/app/platform/metrics"
 	"github.com/lathief/RiskForge/app/platform/ratelimit"
@@ -55,7 +56,7 @@ func Api() {
 	health := controllers.NewHealthController(func(ctx context.Context) error {
 		var one []int
 		return dbManager.WithModule(logging.ModulePlatform).Querier(ctx).Select(&one, "SELECT 1")
-	})
+	}, lifecycle.Process())
 	facades.Route().Get("/health/live", health.Live)
 	facades.Route().Get("/health/ready", health.Ready)
 	facades.Route().Fallback(middleware.NotFound)

@@ -14,7 +14,10 @@
 #   - `main artisan migrate` works in the image (the release has no Go toolchain);
 #   - with a valid configuration the API becomes ready, `/swagger` and `/openapi.yaml` do not exist,
 #     the response headers of RF-023 are set, the structured log goes to stdout and no log file is
-#     written, and a stop signal ends the process with exit code 0 and a `stopped` event.
+#     written, and a stop signal ends the process with exit code 0 and a `stopped` event;
+#   - the HEALTHCHECK (`main healthcheck`) reports healthy, and fails with a reason when nothing
+#     listens; after SIGTERM with SHUTDOWN_DRAIN_MS readiness answers 503 while the server still
+#     answers, and the process stops only after the drain (REL-12).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -52,7 +55,8 @@ env_args=(-e APP_KEY -e JWT_SECRET -e DB_PASSWORD -e APP_ENV=production -e APP_H
   -e DB_CONNECTION=postgres -e "DB_HOST=$DB" -e DB_PORT=5432 -e DB_DATABASE=riskforge -e DB_USERNAME=riskforge)
 
 echo "== build =="
-docker build -q -t "$TAG" . >/dev/null || fail "docker build"
+# GOPROXY from the environment reaches the build only when it is set (see the Dockerfile).
+docker build -q ${GOPROXY:+--build-arg "GOPROXY=$GOPROXY"} -t "$TAG" . >/dev/null || fail "docker build"
 size=$(docker image inspect "$TAG" --format '{{.Size}}')
 ok "the image builds from a clean context ($((size / 1024 / 1024)) MiB)"
 
@@ -137,12 +141,58 @@ files=$(docker exec "$APP" sh -c 'ls /www/storage/logs' 2>/dev/null | grep -v '^
 [ -z "$files" ] || fail "the release image wrote log files: $files"
 ok "the structured logs go to stdout and no log file is written"
 
+echo "== healthcheck =="
+health=""
+for _ in $(seq 1 40); do
+  health=$(docker inspect "$APP" --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}')
+  [ "$health" = healthy ] && break
+  sleep 1
+done
+[ "$health" = healthy ] || fail "the HEALTHCHECK did not report healthy (status: ${health:-none})"
+ok "the image declares a HEALTHCHECK and the binary's own probe reports healthy"
+status=0; docker exec "$APP" /www/main healthcheck >/dev/null 2>&1 || status=$?
+[ "$status" = 0 ] || fail "main healthcheck exited with $status against a live instance"
+status=0; out=$(docker exec -e APP_PORT=3999 "$APP" /www/main healthcheck 2>&1) || status=$?
+[ "$status" != 0 ] || fail "main healthcheck exited 0 with nothing listening on the port"
+echo "$out" | grep -q "^healthcheck:" || fail "the failed probe does not say why: $out"
+ok "main healthcheck fails with a reason when nothing answers"
+
 echo "== graceful stop =="
 docker stop -t 15 "$APP" >/dev/null
 code=$(docker inspect "$APP" --format '{{.State.ExitCode}}')
 [ "$code" = "0" ] || fail "the API exited with code $code after SIGTERM"
 docker logs "$APP" 2>&1 | grep -q '"event":"stopped"' || fail "no stopped event after SIGTERM"
-ok "SIGTERM ends the process with exit code 0 and a stopped event"
+docker logs "$APP" 2>&1 | grep -q '"event":"draining"' || fail "no draining event after SIGTERM"
+ok "SIGTERM ends the process with exit code 0, a draining and a stopped event"
+
+echo "== drain before stop (SHUTDOWN_DRAIN_MS) =="
+docker rm -f "$APP" >/dev/null
+docker run -d --name "$APP" --network "$NET" "${env_args[@]}" -e SHUTDOWN_DRAIN_MS=5000 "$TAG" >/dev/null
+ready=0
+for _ in $(seq 1 30); do
+  if docker exec "$APP" wget -q -O - http://127.0.0.1:3000/health/ready 2>/dev/null | grep -q '"status":"ok"'; then ready=1; break; fi
+  sleep 1
+done
+[ "$ready" = 1 ] || { docker logs "$APP" 2>&1 | tail -5; fail "the second API did not become ready"; }
+start=$(date +%s)
+docker kill -s TERM "$APP" >/dev/null
+sleep 1
+during_ready=$(get /health/ready)
+during_live=$(get /health/live)
+echo "$during_ready" | grep -q "HTTP/1.1 503" || fail "readiness was not 503 while draining: $(echo "$during_ready" | head -3)"
+echo "$during_live" | grep -q "HTTP/1.1 200" || fail "the server stopped accepting requests during the drain"
+ok "after SIGTERM readiness answers 503 and the server still answers requests"
+for _ in $(seq 1 20); do
+  [ "$(docker inspect "$APP" --format '{{.State.Running}}')" = false ] && break
+  sleep 1
+done
+elapsed=$(( $(date +%s) - start ))
+[ "$(docker inspect "$APP" --format '{{.State.Running}}')" = false ] || fail "the API did not stop after the drain"
+code=$(docker inspect "$APP" --format '{{.State.ExitCode}}')
+[ "$code" = "0" ] || fail "the API exited with code $code after the drain"
+[ "$elapsed" -ge 5 ] || fail "the API stopped after ${elapsed}s, before the 5 s drain"
+docker logs "$APP" 2>&1 | grep -q '"event":"stopped"' || fail "no stopped event after the drain"
+ok "the process waits the drain (${elapsed}s for 5 s), then stops with exit code 0"
 
 echo
 echo "image check: ok"

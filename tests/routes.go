@@ -15,6 +15,7 @@ import (
 	"github.com/lathief/RiskForge/app/modules/identity/domain"
 	identityinfra "github.com/lathief/RiskForge/app/modules/identity/infrastructure"
 	"github.com/lathief/RiskForge/app/platform/database"
+	"github.com/lathief/RiskForge/app/platform/lifecycle"
 )
 
 // Test-only routes are registered once, right after boot and before any request.
@@ -34,6 +35,9 @@ const (
 	RBACWithoutAuthenticatePath = "/test/rbac-without-authenticate"
 	// ReadyDownPath is a readiness endpoint whose dependency check always fails.
 	ReadyDownPath = "/test/health/ready-down"
+	// ReadyDrainingPath and LiveDrainingPath are the health endpoints of a draining process.
+	ReadyDrainingPath = "/test/health/ready-draining"
+	LiveDrainingPath  = "/test/health/live-draining"
 	// PanicPath panics inside the handler.
 	PanicPath = "/test/panic"
 	// PanicMessage is the value PanicPath panics with.
@@ -84,8 +88,15 @@ func registerTestRoutes() {
 	}
 	route.Middleware(middleware.NewRequirePermission(domain.PermProductRead)).Get(RBACWithoutAuthenticatePath, ok)
 
-	down := controllers.NewHealthController(func(context.Context) error { return errors.New("database unreachable") })
+	down := controllers.NewHealthController(func(context.Context) error { return errors.New("database unreachable") }, nil)
 	route.Get(ReadyDownPath, down.Ready)
+	// A process that has received SIGTERM, with a healthy database: draining wins (REL-12). Its
+	// own Drain, so the process-wide state of the other suites is never touched.
+	draining := &lifecycle.Drain{}
+	draining.Start(time.Now())
+	drainingHealth := controllers.NewHealthController(func(context.Context) error { return nil }, draining)
+	route.Get(ReadyDrainingPath, drainingHealth.Ready)
+	route.Get(LiveDrainingPath, drainingHealth.Live)
 
 	route.Post(PanicPath, func(ctx http.Context) http.Response { panic(PanicMessage) })
 

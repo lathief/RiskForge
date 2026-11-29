@@ -29,6 +29,9 @@ services:
       LOG_FILES: ${LOG_FILES:-true}
       LOG_HTTP_BODIES: ${LOG_HTTP_BODIES:-true}
       HTTP_MAX_IN_FLIGHT: ${HTTP_MAX_IN_FLIGHT:-64}
+      # Wait between SIGTERM (readiness 503) and the HTTP server stopping (REL-12); with the 3 s
+      # request timeout it must fit the stop_grace_period above (0 to 10000).
+      SHUTDOWN_DRAIN_MS: ${SHUTDOWN_DRAIN_MS:-0}
       HTTP_PROXY_HEADER: ${HTTP_PROXY_HEADER:-}
       HTTP_TRUSTED_PROXIES: ${HTTP_TRUSTED_PROXIES:-}
       # Swagger UI at /swagger and the contract at /openapi.yaml (dev/agent only).

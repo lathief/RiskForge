@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: RiskForge API
-  version: 0.20.3
+  version: 0.21.0
   summary: Credit decision policy platform (synthetic demo data only).
   description: |
     Contract for the endpoints implemented so far (RF-001 to RF-026, plus M1 hardening and the M5 validation).
@@ -100,13 +100,19 @@ paths:
               example: { status: ok }
         "408": { $ref: "#/components/responses/RequestTimeout" }
         "503":
-          description: A dependency is unreachable. The cause is not disclosed.
+          description: |
+            Not ready. `unavailable`: a dependency is unreachable; the cause is not disclosed.
+            `draining`: the process received SIGTERM and is shutting down; it still answers the
+            requests it receives until `SHUTDOWN_DRAIN_MS` has passed, so stop routing to it.
+            `/health/live` stays `200` while draining.
           headers:
             X-Request-ID: { $ref: "#/components/headers/XRequestID" }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/HealthStatus" }
-              example: { status: unavailable }
+              examples:
+                unavailable: { value: { status: unavailable } }
+                draining: { value: { status: draining } }
 
   /metrics:
     get:
@@ -2223,7 +2229,7 @@ components:
       type: object
       required: [status]
       properties:
-        status: { type: string, enum: [ok, unavailable] }
+        status: { type: string, enum: [ok, unavailable, draining] }
 
     LoginRequest:
       type: object

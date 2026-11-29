@@ -27,6 +27,7 @@ func validValues() map[string]string {
 	values["database.idle_in_transaction_timeout_ms"] = "5000"
 	values["logging.structured.max_file_mb"] = "20"
 	values["logging.structured.max_files"] = "3"
+	values["http.shutdown_drain_ms"] = "0"
 	for _, k := range []string{"login", "decision", "analysis"} {
 		values["ratelimit."+k+".per_minute"] = "60"
 		values["ratelimit."+k+".burst"] = "10"
@@ -184,6 +185,7 @@ func TestValidateConfigDatabaseBounds(t *testing.T) {
 		"database.idle_in_transaction_timeout_ms": {"999", "60001", ""},
 		"logging.structured.max_file_mb":          {"-1", "1025", "", "big"},
 		"logging.structured.max_files":            {"-1", "21", ""},
+		"http.shutdown_drain_ms":                  {"-1", "10001", "", "5s"},
 	}
 	for key, bad := range cases {
 		for _, v := range bad {

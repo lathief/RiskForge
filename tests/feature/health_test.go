@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/lathief/RiskForge/app/platform/lifecycle"
 	"github.com/lathief/RiskForge/tests"
 )
 
@@ -58,4 +59,22 @@ func (s *HealthTestSuite) TestReadyReturns503WhenDependencyFails() {
 	body, err := resp.Content()
 	s.Require().NoError(err)
 	s.NotContains(body, "unreachable")
+}
+
+// After SIGTERM, readiness answers 503 even though the database is fine, so a load balancer
+// stops sending traffic, and liveness stays 200 because the process is still finishing requests
+// (REL-12).
+func (s *HealthTestSuite) TestADrainingProcessIsAliveButNotReady() {
+	resp, err := s.Http(s.T()).Get(tests.ReadyDrainingPath)
+	s.Require().NoError(err)
+	resp.AssertServiceUnavailable().AssertJson(map[string]any{"status": "draining"})
+
+	resp, err = s.Http(s.T()).Get(tests.LiveDrainingPath)
+	s.Require().NoError(err)
+	resp.AssertOk().AssertJson(map[string]any{"status": "ok"})
+}
+
+// The process-wide state starts clear: nothing in the test run has asked the process to stop.
+func (s *HealthTestSuite) TestTheProcessIsNotDrainingWhileRunning() {
+	s.False(lifecycle.Process().Draining())
 }
