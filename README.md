@@ -1,24 +1,47 @@
 # RiskForge
 
+[![CI](https://github.com/lathief/RiskForge/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lathief/RiskForge/actions/workflows/ci.yml)
+
 Bahasa Indonesia: [README.id.md](README.id.md).
 
 **A credit decision platform backend in Go**: risk teams version, test, and approve credit policies (Risk Acceptance Criteria, scorecards, decision matrices), and a Loan Application system asks the API for an auditable `APPROVE` / `REFER` / `REJECT`.
 
 Built as a **modular monolith** on Goravel v1.18 with the official Fiber HTTP driver and PostgreSQL 18, developed ticket by ticket with tests, ADRs, and verification evidence for every change. All data is synthetic.
 
-> **Status:** Milestones 1 to 4 are merged to `main`: foundation, identity and RBAC, product catalog, policy configuration, the decision engine, and governance (simulator, multi-level approval, atomic publishing, policy diff and review). Milestone 5 (hardening) is merged to `main` (PR #10): audit search (RF-022), metrics, rate limits and security headers (RF-023), golden tests, an end-to-end script and a performance baseline (RF-024), a CI pipeline whose gates also run locally (RF-025), a demo and documentation pass (RF-026), and the milestone validation (review fixes, load shedding, stress and security tests). The known limits of each milestone are in [M2_NOTES.md](docs/M2_NOTES.md), [M3_NOTES.md](docs/M3_NOTES.md), [M4_NOTES.md](docs/M4_NOTES.md) and [M5_NOTES.md](docs/M5_NOTES.md); open findings are in [BACKLOG.md](docs/BACKLOG.md). See [Roadmap](#roadmap).
+> **Status:** Milestones 1 to 5 and the operational hardening OPS-01 to OPS-06 are merged to `main` (latest: PR #17). Open findings, with severity and the work that closes each one, are in [BACKLOG.md](docs/BACKLOG.md). See [Roadmap](#roadmap).
+
+## Engineering decisions worth reading
+
+| Decision | Why it is interesting | Where |
+|---|---|---|
+| **Exact arithmetic, never `float64`** | Rule expressions are parsed with `expr-lang/expr`, but not run on its float VM: the checked syntax tree is converted into closures over `big.Rat`, and decimal literals are re-read from the source text, so `0.3` is exactly 3/10. Scores and bounds are decimal strings. | [ADR 0008](docs/adr/0008-rac-rules-and-expression-language.md), [ADR 0013](docs/adr/0013-rac-evaluator.md) |
+| **A default-deny expression language** | Every allowed syntax node is listed; anything else, including every built-in function, is refused before the type check. A technical failure is an error, never a `REJECT`. | `app/modules/ruleengine/check.go`, [DECISION_ENGINE.md](docs/DECISION_ENGINE.md) |
+| **Immutable policy versions** | Submitting freezes a canonical snapshot with a SHA-256 checksum; database triggers refuse edits to frozen content, and every decision records the checksum of the version it used. | [ADR 0007](docs/adr/0007-policy-version-immutability.md) |
+| **Idempotent decisions** | One transaction claims the `Idempotency-Key` with `INSERT ... ON CONFLICT DO NOTHING`, evaluates, and stores the result; a duplicate waits a bounded time and gets the stored decision. | [ADR 0016](docs/adr/0016-decision-persistence-and-idempotency.md) |
+| **Maker-checker with atomic publishing** | Multi-level approval with quorum under a row lock; the last approval archives the old version, activates the new one, and moves the binding in one transaction, with a fixed lock order. | [ADR 0020](docs/adr/0020-approval-state-machine.md), [ADR 0021](docs/adr/0021-atomic-publishing.md) |
+| **Overload behaviour that was measured** | A stress test found that queued requests all timed out at 128 workers; load shedding (`503` with `Retry-After`) was added because of it. | [STRESS.md](docs/STRESS.md), [ADR 0028](docs/adr/0028-load-shedding-proxy-and-limiter-overflow.md) |
 
 ## What this project demonstrates
 
 | Area | In this repository |
 |---|---|
 | **Architecture** | Modular monolith with enforced boundaries: `domain` and `application` packages import no framework code; one PostgreSQL schema per module; a single composition root. [ARCHITECTURE.md](docs/ARCHITECTURE.md) |
-| **Security** | JWT auth with roles and account status re-read on every request, so a role change or deactivation applies on the next call (issued tokens cannot be revoked yet); permission matrix with tested separation of duties (maker cannot approve, admin cannot approve); fail-closed middleware; bcrypt behind a semaphore (503, not lockup); startup refuses weak secrets; known credential fields and auth headers redacted from logs, and request/response bodies not logged in the release image (`LOG_HTTP_BODIES=false`; the code default is `true` for development with synthetic data). [ADR 0002](docs/adr/0002-authentication-and-rbac.md), [ADR 0003](docs/adr/0003-bounded-password-hashing.md) |
-| **Data integrity** | One transaction boundary per business operation, row locks for read-modify-write, database constraints that mirror domain rules, concurrency tests under `-race`. |
+| **Security** | JWT auth with roles and account status re-read on every request, so a role change or deactivation applies on the next call; permission matrix with tested separation of duties (maker cannot approve, admin cannot approve); fail-closed middleware; bcrypt behind a semaphore (503, not lockup); startup refuses weak secrets and an unencrypted database connection outside local and testing; credential fields and auth headers redacted from logs, and request and response bodies not logged in the release image. [ADR 0002](docs/adr/0002-authentication-and-rbac.md), [ADR 0003](docs/adr/0003-bounded-password-hashing.md) |
+| **Data integrity** | One transaction boundary per business operation, row locks for read-modify-write, database constraints and triggers that mirror domain rules, concurrency tests under `-race`. |
+| **Operations** | Readiness turns `503` on SIGTERM and the server drains before it stops; a `HEALTHCHECK` built into the binary; database pool and statement timeouts checked at start; size-rotated logs; a numeric non-root user and the build version in the release image; a weekly vulnerability scan. [VERIFICATION.md](docs/VERIFICATION.md) (OPS-01 to OPS-06) |
 | **Observability** | Structured JSON logs per type (`activity`, `error`, `lifetime`, `query`) and per module, correlated by `X-Request-ID`, with SQL timings and redaction; Prometheus metrics at `/metrics` for the admin. [ADR 0004](docs/adr/0004-structured-logging.md), [ADR 0024](docs/adr/0024-observability-and-rate-limits.md) |
 | **API contract** | OpenAPI 3.1 as the single source; Swagger UI (local only); a Postman collection generated deterministically with a pinned, offline toolchain; tests prove routes, spec, and collection agree, and that the running code enforces the spec's auth and permissions. [ADR 0005](docs/adr/0005-swagger-ui-and-generated-postman.md) |
-| **Resilience** | Rate limits with `429`, load shedding with `503` beyond `HTTP_MAX_IN_FLIGHT`, a bounded wait for duplicate requests, and a stress test that pauses the database and checks that nothing is lost. [STRESS.md](docs/STRESS.md), [ADR 0028](docs/adr/0028-load-shedding-proxy-and-limiter-overflow.md) |
 | **Engineering process** | Disposable Docker Compose environments per test run (no Go or PostgreSQL on the host), architecture decision records, and a [verification log](docs/VERIFICATION.md) of what was run to accept each ticket. |
+
+## Known limits
+
+Stated here so that nobody has to discover them. Each one is a row of [BACKLOG.md](docs/BACKLOG.md).
+
+- **One instance.** Rate limits, load shedding, and the compiled policy cache are per process (ADR 0024, SEC-10).
+- **The application connects as the owner of the schemas**, so the append-only triggers stop a bug but not a stolen credential (SEC-19).
+- **Sessions cannot be ended**: no logout, refresh, or password change; a token stays valid until it expires (`JWT_TTL`, 60 minutes by default, at most 24 hours) (SEC-18). Users and roles are managed by the seeder or SQL, not by an API (FEAT-01).
+- **Not every change is an audit event**: approval and publication are; logins, permission denials, and product, dictionary, and draft edits are not yet (SEC-17).
+- **Synthetic data only.** Applicant input is stored without retention or masking (SEC-01).
 
 ## Quick start
 
@@ -35,84 +58,84 @@ curl http://127.0.0.1:3000/health/ready                       # first start comp
 Then open <http://127.0.0.1:3000/swagger>, or follow [GETTING_STARTED.md](docs/GETTING_STARTED.md) for your first authenticated request.
 
 ## See it work
+
 One command starts a fresh stack, runs a story with synthetic applicants, and removes the stack: decisions (approve, refer, reject, invalid input), an idempotent replay, a policy change that two approvers publish, the next decision under the new policy, the audit trail, and the metrics.
+
 ```sh
 ./scripts/demo.sh --project rf-live-demo
 ```
+
 The real output, the applicants, and what to notice are in [DEMO.md](docs/DEMO.md).
+
+## Testing
+
+| What | Command | Guide |
+|---|---|---|
+| Every test (gofmt, vet, `-race`, concurrency tests repeated) | `./scripts/test.sh` | [TESTING.md](docs/TESTING.md) |
+| The whole API end to end (130 checks, happy and unhappy flows) | `./scripts/e2e.sh --project rf-live-e2e` | [SCRIPTS.md](docs/SCRIPTS.md) |
+| Performance baseline | `./scripts/benchmark.sh` | [BENCHMARK.md](docs/BENCHMARK.md) |
+| Stress (overload, paused database, recovery, soak, login storm) | `./scripts/stress.sh` | [STRESS.md](docs/STRESS.md) |
+| Black-box security probe (124 checks) | `./scripts/security-check.sh --project rf-live-sec` | [SECURITY_TESTING.md](docs/SECURITY_TESTING.md) |
+| Every CI gate on your machine | `./scripts/ci.sh` | [CI.md](docs/CI.md) |
 
 ## Tech stack
 
-Go 1.26 · Goravel v1.18 · Fiber v3 (via `goravel/fiber`) · PostgreSQL 18 · JWT (HS256) · bcrypt · OpenAPI 3.1 · Swagger UI 5 · Postman / Newman · Docker Compose · testify
+Go 1.26 · Goravel v1.18 · Fiber (via `goravel/fiber`) · PostgreSQL 18 · JWT (HS256) · bcrypt · OpenAPI 3.1 · Swagger UI 5 · Postman / Newman · Docker Compose · testify
 
-## API (implemented)
+## API
 
-| Method | Path | Access |
+46 operations. The contract, with every parameter, status, and required permission, is [api/openapi/openapi.yaml](api/openapi/openapi.yaml); real requests and responses are in [API_EXAMPLES.md](docs/API_EXAMPLES.md); a generated Postman collection is in [api/postman/](api/postman/).
+
+| Area | Paths | Who |
 |---|---|---|
-| `GET` | `/health/live`, `/health/ready` | Public |
-| `POST` | `/api/v1/auth/login` | Public |
-| `GET` | `/api/v1/auth/me` | Any authenticated user |
-| `GET` | `/api/v1/products`, `/api/v1/products/{code}` | `product:read` (admin, analyst, approver, auditor) |
-| `POST` / `PATCH` | `/api/v1/products`, `/api/v1/products/{code}` | `product:write` (admin) |
-| `GET` | `/api/v1/dictionary/variables`, `/api/v1/dictionary/variables/{variable_code}` | `dictionary:read` (admin, analyst, approver, auditor) |
-| `POST` / `PATCH` | `/api/v1/dictionary/variables`, `/api/v1/dictionary/variables/{variable_code}` | `dictionary:write` (admin, analyst) |
-| `GET` | `/api/v1/policies`, `/api/v1/policies/{policy_id}`, `/api/v1/policy-versions/{version_id}` | `policy:read` (analyst, approver, auditor) |
-| `POST` / `PATCH` | `/api/v1/policies`, `/api/v1/policies/{policy_id}/clone`, `/api/v1/policy-versions/{version_id}` | `policy:write` (analyst) |
-| `GET` / `PUT` | `/api/v1/policy-versions/{version_id}/rac-rules` | `policy:read` / `policy:write` (RAC rules of a version) |
-| `GET` / `PUT` / `DELETE` | `/api/v1/policy-versions/{version_id}/scorecard` | `policy:read` / `policy:write` (scorecard of a version) |
-| `GET` / `PUT` / `DELETE` | `/api/v1/policy-versions/{version_id}/decision-matrix` | `policy:read` / `policy:write` (decision matrix of a version) |
-| `GET` / `PUT` | `/api/v1/policy-versions/{version_id}/test-cases` | `policy:read` / `policy:write` (golden test cases of a version) |
-| `POST` | `/api/v1/policy-versions/{version_id}/validate` | `policy:submit` (analyst; full validation report, changes nothing) |
-| `POST` | `/api/v1/policy-versions/{version_id}/submit` | `policy:submit` (analyst; runs the full validation, freezes the draft, and opens its approval request in the same transaction) |
-| `POST` | `/api/v1/policy-versions/{version_id}/simulate` | `policy:simulate` (analyst; evaluates one application against a version and stores nothing) |
-| `GET` | `/api/v1/policy-versions/{version_id}/diff` | `policy:read` (changes against a base version, plus the decision impact on the stored test cases) |
-| `GET` | `/api/v1/approval-workflows`, `/api/v1/approval-workflows/{workflow_id}`, `/api/v1/approval-workflow-versions/{workflow_version_id}` | `workflow:manage` or `approval:read` |
-| `POST` | `/api/v1/approval-workflows`, `/api/v1/approval-workflows/{workflow_id}/versions` | `workflow:manage` (admin; workflow versions are append-only) |
-| `GET` | `/api/v1/approval-requests`, `/api/v1/approval-requests/{request_id}`, `/api/v1/approval-requests/{request_id}/review` | `approval:read` or `policy:submit` (the review adds the diff for approvers) |
-| `POST` | `/api/v1/approval-requests/{request_id}/actions` | `approval:act` (approver holding the scope of the active step; the last approval publishes the version atomically) |
-| `POST` | `/api/v1/decisions/evaluate` | `decision:evaluate` (API consumer; evaluates an application against the active policy and stores the decision once per `Idempotency-Key`) |
-| `GET` | `/api/v1/decisions/{decision_id}` | `decision:read` (a consumer reads its own decisions, an auditor reads all) |
-| `GET` | `/api/v1/audit/events` | `audit:read` (auditor; searches the audit log, which holds the approval and publication history) |
-| `GET` | `/metrics` | `metrics:read` (admin only; Prometheus text format; outside `/api/v1` like `/health/*`) |
-| `GET` | `/api/v1/audit/decisions` | `audit:read` (auditor; stored decisions by application, product, result, or policy version, without applicant input) |
+| Health and metrics | `/health/live`, `/health/ready`, `/metrics` | Public; `/metrics` admin only |
+| Auth | `/api/v1/auth/login`, `/api/v1/auth/me` | Public; any authenticated user |
+| Catalog and dictionary | `/api/v1/products`, `/api/v1/dictionary/variables` | Read: admin, analyst, approver, auditor; write: admin (products), admin and analyst (dictionary) |
+| Policy configuration | `/api/v1/policies`, `/api/v1/policy-versions/{id}` with `rac-rules`, `scorecard`, `decision-matrix`, `test-cases`, `validate`, `simulate`, `diff`, `submit` | Analyst writes and submits; approvers and auditors read |
+| Approval | `/api/v1/approval-workflows`, `/api/v1/approval-requests` with `review` and `actions` | Admin configures workflows; approvers act on the active step |
+| Decisions | `/api/v1/decisions/evaluate`, `/api/v1/decisions/{id}` | API consumer evaluates and reads its own; auditor reads all |
+| Audit | `/api/v1/audit/events`, `/api/v1/audit/decisions` | Auditor |
 
-Contract: [api/openapi/openapi.yaml](api/openapi/openapi.yaml). Real requests and responses: [API_EXAMPLES.md](docs/API_EXAMPLES.md). Postman: [api/postman/](api/postman/).
+Every route except `/health/*` can answer `503 SERVICE_BUSY` with `Retry-After: 1` when the process already handles `HTTP_MAX_IN_FLIGHT` requests (default 64).
 
 ## Documentation
+
+The guides in `docs/` are in English. The design, the ADRs, and the runbook are in Indonesian.
 
 | Guide | Contents |
 |---|---|
 | [GETTING_STARTED.md](docs/GETTING_STARTED.md) | Clone to first API call, tests, reset, troubleshooting. |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Diagrams, module boundaries, request lifecycle, transactions. |
 | [DOMAIN_GUIDE.md](docs/DOMAIN_GUIDE.md) | Credit concepts: product, RAC, scorecard, decision matrix, policy, approval. |
-| [API_EXAMPLES.md](docs/API_EXAMPLES.md) | `curl` calls with captured responses and errors. |
-| [DEMO.md](docs/DEMO.md) | One end-to-end story on a fresh stack with its real output, the synthetic people and applicants. |
 | [DECISION_ENGINE.md](docs/DECISION_ENGINE.md) | Engine behaviour: pipeline, precedence, edge cases. |
-| [TESTING.md](docs/TESTING.md) | How tests are organized and run, and what each suite proves. |
-| [CI.md](docs/CI.md) | The CI pipeline, the same gates on your machine, reading a failure, and the vulnerability baseline. |
-| [STRESS.md](docs/STRESS.md) | Overload, a paused database, recovery, soak, login storm, and the load shedding added because of them. |
-| [SECURITY_TESTING.md](docs/SECURITY_TESTING.md) | Where each security property is tested, the black-box probe, and the findings of the M5 validation. |
-| [BENCHMARK.md](docs/BENCHMARK.md) | Performance baseline: engine-only and end-to-end latency percentiles, throughput, resource use, and how to re-measure. |
-| [COVERAGE.md](docs/COVERAGE.md) | Statement coverage per package for the unit tests, and for unit plus integration tests; how to re-measure. |
-| [SCRIPTS.md](docs/SCRIPTS.md) | What every script in `scripts/` does and how to run it. |
-| [VERIFICATION.md](docs/VERIFICATION.md) | Evidence recorded for each accepted ticket and review round. |
+| [API_EXAMPLES.md](docs/API_EXAMPLES.md) | `curl` calls with captured responses and errors. |
+| [DEMO.md](docs/DEMO.md) | One end-to-end story on a fresh stack with its real output. |
+| [TESTING.md](docs/TESTING.md), [COVERAGE.md](docs/COVERAGE.md) | How tests are organized, what each suite proves, and statement coverage. |
+| [CI.md](docs/CI.md), [SCRIPTS.md](docs/SCRIPTS.md) | The pipeline, the same gates on your machine, and every script. |
+| [STRESS.md](docs/STRESS.md), [SECURITY_TESTING.md](docs/SECURITY_TESTING.md), [BENCHMARK.md](docs/BENCHMARK.md) | Overload and recovery, where each security property is tested, and the performance baseline. |
+| [BACKLOG.md](docs/BACKLOG.md), [VERIFICATION.md](docs/VERIFICATION.md) | Open findings, and the evidence recorded for each accepted ticket. |
 | [docs/README.md](docs/README.md) | Documentation index and what each folder contains. |
-| [docs/adr/](docs/adr/) | Architecture Decision Records (Indonesian). |
-| [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md) | Full design specification and backlog (Indonesian). |
-| [AGENT_RUNBOOK.md](AGENT_RUNBOOK.md) | Exact commands and conventions for developers and AI agents (Indonesian). |
+| [docs/adr/](docs/adr/), [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md) | Architecture Decision Records and the full design specification (Indonesian). |
+| [AGENT_RUNBOOK.md](AGENT_RUNBOOK.md) | Exact commands and conventions for developers and AI coding assistants (Indonesian). |
+
+## How this was built
+
+The project was developed with the help of an AI coding assistant, under the rules of `SYSTEM_DESIGN.md` section 0: one ticket at a time, each with acceptance criteria, tests, an ADR when a decision is made, a review, and the commands that were run recorded in [VERIFICATION.md](docs/VERIFICATION.md). That is also why the repository has an `AGENT_RUNBOOK.md` and an `.env.agent` file.
 
 ## Roadmap
 
 | Milestone | Scope | Status |
 |---|---|---|
 | M1 Foundation | Bootstrap, PostgreSQL, identity and RBAC, product catalog | Done |
-| Hardening, LOG-001, DX-001, DOC-001 | Three review rounds, structured logs, Swagger and Postman, guides | Done (merged to `main`) |
-| M2 Policy configuration | Data dictionary, versioned policy drafts, RAC, scorecard, matrix validation | Done (RF-005 to RF-010); golden tests are executed since RF-013 |
-| M3 Decision engine | Features, RAC, scorecard and matrix evaluation, idempotent decision API | Done (RF-011 to RF-016: feature builder, RAC evaluator, scorecard and matrix evaluator with golden tests, Decision API, durable decisions with idempotency, compiled policy cache; one branch per ticket, `feature/RF-011-feature-builder` to `feature/RF-016-policy-cache`, merged to `main` through `feature/M3-decision-engine`) |
-| M4 Governance | Simulator, multi-level approval, atomic publishing | Done (RF-017 to RF-021: policy simulator, approval workflow configuration, approval state machine, atomic publishing, policy diff and review; one branch per ticket, collected in `feature/M4-governance`, merged to `main`, PR #8 and #9) |
-| M5 Hardening | Audit search, metrics, CI/CD, benchmarks, demo | Done (RF-022 to RF-026 and the milestone validation; one branch per ticket, collected in `feature/M5-hardening`, merged to `main`, PR #10); limits and the milestone audit in [M5_NOTES.md](docs/M5_NOTES.md) |
+| Hardening, LOG-001, DX-001, DOC-001 | Three review rounds, structured logs, Swagger and Postman, guides | Done |
+| M2 Policy configuration | Data dictionary, versioned policy drafts, RAC, scorecard, matrix validation | Done (RF-005 to RF-010) |
+| M3 Decision engine | Features, RAC, scorecard and matrix evaluation, idempotent decision API, compiled policy cache | Done (RF-011 to RF-016) |
+| M4 Governance | Simulator, multi-level approval, atomic publishing, policy diff and review | Done (RF-017 to RF-021, PR #8 and #9) |
+| M5 Hardening | Audit search, metrics, rate limits, CI/CD, benchmarks, demo, stress and security tests | Done (RF-022 to RF-026 and the milestone validation, PR #10) |
+| OPS Operations | Database settings and TLS, log rotation, shutdown drain and healthcheck, caller in one query, weekly scan and build identity, OpenSSL fix | Done (OPS-01 to OPS-06, PR #17) |
+| Next | Runtime database role, complete audit events, stricter maker-checker, sessions, API clients, user management | Planned; see [BACKLOG.md](docs/BACKLOG.md) |
 
-Ticket-level detail is in `SYSTEM_DESIGN.md` section 18.
+Ticket-level detail is in `SYSTEM_DESIGN.md` section 18; the limits found at each milestone are in [M2_NOTES.md](docs/M2_NOTES.md) to [M5_NOTES.md](docs/M5_NOTES.md).
 
 ## License
 

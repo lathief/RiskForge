@@ -453,6 +453,16 @@ Run on branch `feature/M5-hardening` on 25 November 2026, in Compose (`golang:1.
 - Not run: `test.sh`, `e2e.sh`, `contract-check.sh` (no Go code, contract, or Compose change; the Compose stack uses `golang:1.26-bookworm`, not this image).
 - Consequence: the runtime stage now depends on the Alpine package repository at build time, as the base image tag already did before the digest was pinned.
 
+## DOC-002: documentation after the full review of `main`, `docs/DOC-002-review-alignment`
+29 November 2026, on `main` at `caa6115` (PR #17). Documentation only; no code, contract, or script changed.
+- **Branches:** every branch on GitHub was compared with `main` (`compare/main...<branch>.patch`): the 41 RF, milestone, DX, LOG, docs, and OPS branches have no commit that `main` lacks. Two Dependabot branches are open: `alpine` 3.22 to 3.24 (does not remove the OpenSSL line of SEC-23, 3.24 ships the same 3.5.9-r0) and `expr-lang/expr` 1.17.8 to 1.18.1 (held until the fuzz targets of TST-12 exist).
+- **`docs/BACKLOG.md`:** new rows SEC-24 to SEC-29, REL-16 to REL-19, ARC-12 to ARC-15, TST-15 to TST-17 from the review; corrected ARC-01 (real publication exists since RF-019 and RF-020), ARC-09 (22 of 30 facades unused, 3 baseline vulnerabilities, raised to Medium), ARC-10 (a fifth mapper), REL-11 (`events_occurred_idx` exists), TST-12 (confirmed, linked to ARC-12); TST-13 and TST-14 back in id order. Facade use recounted with `grep`: outside `app/facades` and `config`, only `DB` 96, `Schema` 40, `Config` 34, `App` 13, `Route` 10, `Artisan` 9, `Hash` 4, `Auth` 2.
+- **`SYSTEM_DESIGN.md`:** title and status header current (v1.4, M1 to M5 and OPS merged); the M1-era snapshot paragraph replaced by how to read the dated sections; "Vibe Coding" removed from the title and from sections 0 and 18 (the one anchor that pointed to section 18 updated).
+- **`README.md` and `README.id.md`:** the same content in both languages again; a CI badge; "Engineering decisions worth reading" with the ADRs; "Known limits" with their backlog ids; an Operations row; the 28-row endpoint table replaced by a summary of 7 areas pointing to the OpenAPI contract (46 operations, `expectedOperationCount`); a "How this was built" note on the AI-assisted workflow; the roadmap with the OPS milestone.
+- **`docs/COVERAGE.md`:** no longer names the deleted working branch; says it was not re-measured after OPS.
+- **`./scripts/docs-check.sh`: ok** (55 Markdown files).
+- Not done here (they change file names that scripts and CI use): renaming `AGENT_RUNBOOK.md`, `.env.agent`, and `init-agent-env.sh`; translating `SYSTEM_DESIGN.md` and the ADRs.
+
 ## Not verified yet
 
 | Item | Why | Planned in |

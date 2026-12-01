@@ -1,16 +1,16 @@
-# RiskForge — System Design & Vibe Coding Blueprint
+# RiskForge — System Design
 
 > **Project type:** Personal portfolio / Backend Engineering  
-> **Document status:** Design baseline v1.3 — Milestone 1 merged, Swagger UI + versioned Postman Collection workflow  
-> **Updated:** 17 November 2026  
+> **Document status:** Design specification v1.4. Milestone 1 sampai 5 dan hardening operasional OPS-01 sampai OPS-06 sudah di-merge ke `main` (PR #17). Status per milestone ada di `README.md` (Roadmap); temuan yang belum dikerjakan ada di `docs/BACKLOG.md`.  
+> **Updated:** 29 November 2026  
 > **Primary language:** Bahasa Indonesia  
 > **Core stack:** Go 1.26.x · Goravel v1.18 (Fiber HTTP driver) · PostgreSQL 18.x · Modular Monolith · REST API · OpenAPI 3.1 · Swagger UI · Postman Collection · Docker Compose  
 > **Implementation principle:** Selesaikan satu vertical slice yang berjalan dan teruji sebelum menambah fitur baru.
-> **Verified repository snapshot:** `lathief/RiskForge` branch `main`, commit `07e9ebea` (17 November 2026): RF-001..RF-004 merged melalui PR #1..#4; `api/openapi/openapi.yaml` sudah ada dan mendokumentasikan 8 HTTP operations. Bukti runtime dicatat di `docs/VERIFICATION.md`. Bagian 5.6, 15.4, 17.1, dan 17.2 menggambarkan branch `fix/M1-hardening`, yang menunggu merge ke `main`. **Pembaruan 20 November 2026:** RF-005 (data dictionary) selesai pada branch `feature/RF-005-data-dictionary` (belum di-merge); OpenAPI 3.1 pada branch itu mendokumentasikan 12 HTTP operations (8 M1 + 4 dictionary). **Pembaruan berikutnya:** RF-006 (policy package/version model) selesai pada branch `feature/RF-006-policy-package-version-model`, dibuat di atas branch RF-005 (belum di-merge); OpenAPI pada branch itu mendokumentasikan 19 HTTP operations.
+> **Cara membaca:** dokumen ini ditulis bertahap sejak M1. Bagian yang menyebut cabang atau jumlah operasi tertentu adalah catatan saat bagian itu ditulis; keadaan sekarang ditentukan oleh kode, `api/openapi/openapi.yaml`, dan bukti di `docs/VERIFICATION.md`. Proyek ini dikembangkan dengan bantuan AI coding assistant di bawah aturan Bagian 0: setiap tiket punya acceptance criteria, test, review, dan bukti verifikasi sebelum di-merge.
 
 ---
 
-## 0. Cara Menggunakan Dokumen Ini untuk Vibe Coding
+## 0. Cara Menggunakan Dokumen Ini
 
 Dokumen ini adalah **single source of truth untuk scope, desain, dan perilaku RiskForge MVP**, termasuk keputusan framework **Goravel + Fiber**. Ini *bukan* kumpulan source code dan bukan blueprint internal milik IDX Partners. RiskForge adalah proyek independen yang terinspirasi oleh pola umum credit decision engine dan diskusi awal mengenai platform keputusan kredit.
 
@@ -19,7 +19,7 @@ Dokumen ini adalah **single source of truth untuk scope, desain, dan perilaku Ri
 1. Berikan dokumen ini sebagai konteks proyek; minta AI membaca **scope, invariants, dan milestone** terlebih dahulu.
 2. Pastikan environment terisolasi tersedia sesuai [Bagian 5.5 — Docker Compose untuk agent](#55-docker-compose-untuk-isolasi-agent); agent menjalankan Go, migrations, dan tests **dalam container**, bukan host.
 3. Jika tiket membuat, mengubah, atau menghapus HTTP endpoint, lakukan **API-first change**: perbarui `api/openapi/openapi.yaml`, cek Swagger UI, **generate ulang Postman Collection**, dan commit hasilnya **dalam PR yang sama**, mengikuti [Bagian 5.6](#56-swagger-ui-openapi-dan-postman-collection).
-4. Pilih **satu tiket** di [Implementation Backlog](#18-implementation-backlog-untuk-vibe-coding), jangan meminta AI membuat seluruh aplikasi sekaligus.
+4. Pilih **satu tiket** di [Implementation Backlog](#18-implementation-backlog), jangan meminta AI membuat seluruh aplikasi sekaligus.
 5. Sebelum AI menulis kode, minta ringkasan perubahan file, desain singkat, dependencies, risiko, dan test cases.
 6. Implementasikan perubahan sekecil mungkin hingga satu acceptance criteria selesai.
 7. Jalankan formatting, linting, unit/integration tests, dan review migration sebelum merge.
@@ -1736,7 +1736,7 @@ M5 divalidasi sebagai satu kesatuan pada branch `feature/M5-hardening` (dari RF-
 Temuan yang tidak diperbaiki sekarang dicatat di `docs/BACKLOG.md`: keamanan (login hanya per alamat SEC-12, scraper metrics butuh ADMIN SEC-13, UTF-8 tidak valid pada body disimpan sebagai U+FFFD SEC-14); keandalan (408 berlabel `module="none"` REL-09, `lock_timeout` 2 detik dari anggaran 3 detik REL-10, indeks dan paging audit REL-11); arsitektur (pencarian decision lewat manager audit ARC-07, load shedding satu angka untuk semua route ARC-08); tooling (uji stres dan keamanan bukan gerbang CI TST-11; scaffold Goravel yang tidak dipakai ARC-09). **Merge:** CI hijau pada kode akhir (run 45620740455 pada PR, run 45622572162 pada `main`); di-merge ke `main` lewat PR #10 (`fdd3354`). `CI passed` sebagai required check `main` adalah pengaturan repositori yang belum aktif saat merge.
 ---
 
-## 18. Implementation Backlog untuk Vibe Coding
+## 18. Implementation Backlog
 
 **Aturan tiket:** satu tiket = satu perubahan terukur dengan acceptance criteria dan test. ID `RF-001..RF-026` tetap dipertahankan. Mulai M2, **semua tiket yang menambah/mengubah/menghapus endpoint HTTP wajib memperbarui OpenAPI, memverifikasi Swagger UI, dan meregenerasi Postman Collection pada PR yang sama** (Bagian 5.6, DoD Bagian 16.2). Sebuah tiket **DX-001** tambahan mendirikan tooling ini; tidak perlu membuka ulang RF-001..RF-004 yang sudah merged.
 
