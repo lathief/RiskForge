@@ -1,4 +1,4 @@
-# RiskForge developer/agent environment (not a production deployment).
+# RiskForge development and test environment (not a production deployment).
 # Start each worktree/session with a UNIQUE Compose project name (-p).
 # Keep the original Goravel scaffold and app entrypoint; do not create a second Fiber server.
 services:
@@ -19,8 +19,8 @@ services:
       APP_DEBUG: "true"
       APP_HOST: "0.0.0.0"
       APP_PORT: "3000"
-      APP_KEY: ${APP_KEY:?Run ./scripts/init-agent-env.sh first}
-      JWT_SECRET: ${JWT_SECRET:?Run ./scripts/init-agent-env.sh first}
+      APP_KEY: ${APP_KEY:?Run ./scripts/init-dev-env.sh first}
+      JWT_SECRET: ${JWT_SECRET:?Run ./scripts/init-dev-env.sh first}
       DEMO_USER_PASSWORD: ${DEMO_USER_PASSWORD:-}
       # Passed through so scripts/benchmark.sh and scripts/stress.sh can set them, and so an operator
       # can set the proxy and load-shedding values; the defaults are the application defaults, so a
@@ -34,14 +34,14 @@ services:
       SHUTDOWN_DRAIN_MS: ${SHUTDOWN_DRAIN_MS:-0}
       HTTP_PROXY_HEADER: ${HTTP_PROXY_HEADER:-}
       HTTP_TRUSTED_PROXIES: ${HTTP_TRUSTED_PROXIES:-}
-      # Swagger UI at /swagger and the contract at /openapi.yaml (dev/agent only).
+      # Swagger UI at /swagger and the contract at /openapi.yaml (development and tests only).
       DOCS_ENABLED: ${DOCS_ENABLED:-true}
       DB_CONNECTION: postgres
       DB_HOST: db
       DB_PORT: "5432"
       DB_DATABASE: ${DB_DATABASE:-riskforge}
       DB_USERNAME: ${DB_USERNAME:-riskforge}
-      DB_PASSWORD: ${DB_PASSWORD:?Run ./scripts/init-agent-env.sh first}
+      DB_PASSWORD: ${DB_PASSWORD:?Run ./scripts/init-dev-env.sh first}
       # Connection pool and session timeouts (REL-13). The compose database has no TLS, which is
       # allowed because APP_ENV is local; a deployment must use require, verify-ca, or verify-full.
       DB_SSLMODE: ${DB_SSLMODE:-disable}
@@ -80,7 +80,7 @@ services:
     environment:
       POSTGRES_DB: ${DB_DATABASE:-riskforge}
       POSTGRES_USER: ${DB_USERNAME:-riskforge}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:?Run ./scripts/init-agent-env.sh first}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Run ./scripts/init-dev-env.sh first}
     volumes:
       # PostgreSQL 18+ uses /var/lib/postgresql, not /var/lib/postgresql/data.
       - postgres_data:/var/lib/postgresql

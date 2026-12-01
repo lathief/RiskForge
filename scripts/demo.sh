@@ -27,8 +27,8 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
-[ -f .env.agent ] || { echo "missing .env.agent; run ./scripts/init-agent-env.sh" >&2; exit 1; }
-compose() { docker compose -p "$PROJECT" --env-file .env.agent "$@"; }
+[ -f .env.dev ] || { echo "missing .env.dev; run ./scripts/init-dev-env.sh" >&2; exit 1; }
+compose() { docker compose -p "$PROJECT" --env-file .env.dev "$@"; }
 TMP="$(mktemp -d)"
 cleanup() {
   rm -rf "$TMP"
@@ -55,7 +55,7 @@ if [ -n "$PROJECT" ]; then
 fi
 ROOT="${API:-http://127.0.0.1:3000}"
 B="$ROOT/api/v1"
-PW="$(sed -n 's/^DEMO_USER_PASSWORD=//p' .env.agent)"
+PW="$(sed -n 's/^DEMO_USER_PASSWORD=//p' .env.dev)"
 FIX=scripts/demo/applications
 run="demo-$(date +%s)"
 
@@ -93,7 +93,7 @@ expect() { [ "$STATUS" = "$1" ] || fail "$2: got HTTP $STATUS, want $1"; }
 story "1. The stack is up" "Liveness and readiness are public; readiness also reaches PostgreSQL."
 call GET /health/ready; show GET /health/ready; echo "    HTTP $STATUS $BODY"; expect 200 readiness
 
-story "2. Six synthetic people, six roles" "Every demo account shares one password from DEMO_USER_PASSWORD (generated in .env.agent)."
+story "2. Six synthetic people, six roles" "Every demo account shares one password from DEMO_USER_PASSWORD (generated in .env.dev)."
 AN=$(tok demo_analyst); A1=$(tok demo_approver_1); A2=$(tok demo_approver_2)
 AD=$(tok demo_admin); AU=$(tok demo_auditor); LA=$(tok demo_loan_application)
 for u in "demo_analyst:$AN" "demo_approver_1:$A1" "demo_approver_2:$A2" "demo_auditor:$AU" "demo_loan_application:$LA" "demo_admin:$AD"; do

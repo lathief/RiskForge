@@ -1,36 +1,36 @@
-# ADR 0021: Publish atomik
+# ADR 0021: Atomic publishing
 
 - Status: Accepted
-- Tanggal: 2026-11-23
-- Tiket: RF-020 (`SYSTEM_DESIGN.md` bagian 6.3, 9.2, 9.3, 9.4, 11.7)
+- Date: 2026-11-23
+- Ticket: RF-020 (`SYSTEM_DESIGN.md` section 6.3, 9.2, 9.3, 9.4, 11.7)
 
-## Konteks
+## Context
 
-Sejak RF-019 approval terakhir hanya mengubah versi menjadi `APPROVED`; tidak ada jalan produksi menuju `ACTIVE`, dan binding aktif hanya diisi seeder pengembangan. Bagian 9.2 menetapkan bahwa approval terakhir dan publikasi adalah satu operasi bisnis dalam satu transaksi, tanpa "approved but untracked partial publish". Bagian 9.4 merinci langkahnya: kunci request dan binding, verifikasi, simpan aksi, ubah request dan binding, arsipkan versi lama, aktifkan versi baru, tulis audit event, lalu commit atau rollback seluruhnya. Bagian 9.3 melarang dua versi aktif per produk dan scope.
+Since RF-019, the last approval only changes the version to `APPROVED`. There is no production path to `ACTIVE`, and the active binding is filled only by the development seeder. Section 9.2 says the last approval and the publication are one business operation in one transaction, with no "approved but untracked partial publish". Section 9.4 details the steps: lock the request and the binding, verify, store the action, update the request and the binding, archive the old version, activate the new version, write the audit event, then commit or roll back everything. Section 9.3 forbids two active versions per product and scope.
 
-## Keputusan
+## Decision
 
-1. **Publish di dalam transaksi aksi terakhir.** `RequestService.Act` memanggil `PolicyGateway.ApproveAndPublish` (adapter: `PolicyService.ConcludeReview` lalu `PolicyService.Publish`) dan `AuditTrail.Record` setelah menyimpan aksi, sebelum menutup request. Semua memakai transaksi yang sama (`tx.Manager` bersarang bergabung). `APPROVED` tidak pernah terlihat di luar transaksi.
-2. **Publish dimiliki modul policy.** `PolicyService.Publish(versionID, checksum, actor)` adalah satu-satunya kode yang memindahkan binding; seeder pengembangan juga memakainya. Approval tidak menulis tabel policy.
-3. **Kunci eksplisit.** Versi (`FOR UPDATE`), baris paket (`FOR UPDATE`, menyerialkan publish dalam satu paket termasuk publish pertama ketika baris binding belum ada), dan baris binding. Urutan kunci tetap: request, paket, versi, binding, sama dengan `Clone` yang mengunci paket lalu membaca versi sumber. *(Review M4: urutan versi-dulu semula dapat deadlock dengan clone; diperbaiki, dan database kini juga menegakkan satu versi `ACTIVE` per paket dengan indeks unik parsial.)*
-4. **Verifikasi sebelum aktivasi.** Versi harus `APPROVED` dengan checksum yang disetujui; snapshot diverifikasi terhadap checksum, di-parse, dan dikompilasi. Gagal compile adalah `ErrNotPublishable` (409), bukan aktivasi.
-5. **Versi lebih lama ditolak.** Bila versi aktif bernomor lebih besar, `ErrVersionSuperseded` (409). Mempublish versi lama di atas versi baru adalah rollback tanpa governance. Rollback yang sah adalah clone versi lama menjadi draft baru dan melalui approval (Bagian 6.3).
-6. **Gagal publish membatalkan aksi.** Aksi terakhir tidak tercatat dan request tetap terbuka, sehingga approver dapat menolak (versi lama) atau administrator memperbaiki penyebabnya. Tidak ada request `APPROVED` dengan versi yang tidak aktif.
-7. **Audit event di transaksi yang sama.** Tabel `audit.events` append-only dibuat sekarang (RF-022 menambahkan pencarian). Satu event `POLICY_VERSION_PUBLISHED` per publish, dengan pelaku dan identifier saja.
-8. **Tanpa invalidasi cache.** Decision membaca pointer setiap kali dan kunci cache adalah `(version id, checksum)` (ADR 0017); publish terlihat pada decision berikutnya.
+1. **Publish inside the transaction of the last action.** `RequestService.Act` calls `PolicyGateway.ApproveAndPublish` (adapter: `PolicyService.ConcludeReview` then `PolicyService.Publish`) and `AuditTrail.Record` after storing the action and before closing the request. All of them use the same transaction (a nested `tx.Manager` joins). `APPROVED` is never visible outside the transaction.
+2. **The policy module owns publish.** `PolicyService.Publish(versionID, checksum, actor)` is the only code that moves the binding. The development seeder also uses it. Approval does not write policy tables.
+3. **Explicit locks.** The version (`FOR UPDATE`), the package row (`FOR UPDATE`, which serializes publishes within one package, including the first publish when no binding row exists yet), and the binding row. The lock order is fixed: request, package, version, binding, the same as `Clone`, which locks the package and then reads the source version. *(M4 review: the original version-first order could deadlock with clone. This is fixed, and the database now also enforces one `ACTIVE` version per package with a partial unique index.)*
+4. **Verify before activation.** The version must be `APPROVED` with the approved checksum. The snapshot is verified against the checksum, parsed, and compiled. A compile failure is `ErrNotPublishable` (409), not an activation.
+5. **Older versions are rejected.** If the active version has a higher number, the result is `ErrVersionSuperseded` (409). Publishing an old version over a new one is a rollback without governance. A legitimate rollback is a clone of the old version into a new draft that goes through approval (Section 6.3).
+6. **A failed publish cancels the action.** The last action is not recorded and the request stays open, so the approver can reject it (old version) or an administrator can fix the cause. There is no `APPROVED` request with a version that is not active.
+7. **The audit event is in the same transaction.** The append-only `audit.events` table is created now (RF-022 adds search). One `POLICY_VERSION_PUBLISHED` event per publish, with the actor and identifiers only.
+8. **No cache invalidation.** A decision reads the pointer every time, and the cache key is `(version id, checksum)` (ADR 0017). A publish is visible to the next decision.
 
-## Alternatif yang ditolak
+## Rejected alternatives
 
-| Alternatif | Alasan ditolak |
+| Alternative | Reason rejected |
 |---|---|
-| Endpoint publish terpisah setelah approval | Membuka keadaan "approved tetapi belum aktif" yang dilarang Bagian 9.2 dan butuh retry/recovery. Disimpan untuk aktivasi terjadwal di masa depan. |
-| Mengunci hanya baris binding | Publish pertama tidak punya baris binding untuk dikunci; dua publish pertama bersamaan akan saling menimpa. |
-| Membiarkan versi lama di-publish di atas versi baru | Rollback diam-diam; Bagian 6.3 meminta rollback lewat versi baru. |
-| Audit event ditulis setelah commit (outbox) | Event bisa hilang atau tercatat tanpa perubahan; Bagian 9.4 meminta audit di transaksi yang sama. |
-| Approval menulis status dan binding policy langsung | Melanggar kepemilikan data per modul (Bagian 5.1). |
+| A separate publish endpoint after approval | It opens an "approved but not yet active" state that Section 9.2 forbids, and needs retry/recovery. It is kept for future scheduled activation. |
+| Lock only the binding row | The first publish has no binding row to lock, so two simultaneous first publishes would overwrite each other. |
+| Allow an old version to be published over a new one | A silent rollback. Section 6.3 requires rollback through a new version. |
+| Write the audit event after commit (outbox) | The event could be lost or recorded without the change. Section 9.4 requires the audit in the same transaction. |
+| Approval writes policy status and binding directly | It violates data ownership per module (Section 5.1). |
 
-## Konsekuensi
+## Consequences
 
-- Approval terakhir sedikit lebih lama (satu parse dan compile snapshot); diukur di RF-024.
-- Request untuk versi yang sudah tersusul tetap terbuka sampai approver menolaknya.
-- Seeder pengembangan tidak menulis audit event dan tidak membuat approval request; ia tetap jalan pintas Bagian 17 tanpa endpoint.
+- The last approval takes slightly longer (one snapshot parse and compile). It is measured in RF-024.
+- A request for a version that has been overtaken stays open until an approver rejects it.
+- The development seeder does not write audit events and does not create approval requests. It remains the Section 17 shortcut without an endpoint.

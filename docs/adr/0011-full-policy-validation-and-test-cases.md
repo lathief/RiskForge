@@ -1,38 +1,38 @@
-# ADR 0011: Validasi policy penuh dan golden test case
+# ADR 0011: Full policy validation and golden test cases
 
 - Status: Accepted
-- Tanggal: 2026-11-25
-- Tiket: RF-010 (`SYSTEM_DESIGN.md` bagian 9.1, 9.3, 9.9, 12)
+- Date: 2026-11-25
+- Ticket: RF-010 (`SYSTEM_DESIGN.md` sections 9.1, 9.3, 9.9, 12)
 
-## Konteks
+## Context
 
-Bagian 9.3 menetapkan bahwa policy hanya bisa disubmit bila semua expression valid, setiap aturan punya reason code, bin dan matrix tidak ambigu, dan test case wajib lulus. Bagian 9.1 menjadikan *regression test cases dengan expected results* bagian package, dan Bagian 12 meminta golden test (contoh 20.4, batas usia, blacklist, input tidak valid, `monthly_income` 0). RF-007..RF-009 sudah memeriksa expression, scorecard, dan matrix saat submit, masing-masing lewat fungsi sendiri, tetapi sebuah versi masih bisa disubmit tanpa scorecard atau matrix, dan test case belum punya tempat.
+Section 9.3 says a policy can only be submitted if all expressions are valid, every rule has a reason code, bins and matrix are unambiguous, and the required test cases pass. Section 9.1 makes *regression test cases with expected results* part of the package, and Section 12 asks for golden tests (example 20.4, age limits, blacklist, invalid input, `monthly_income` 0). RF-007..RF-009 already check expressions, scorecard, and matrix at submit, each through its own function, but a version can still be submitted without a scorecard or matrix, and test cases have no place yet.
 
-Masalah utamanya: "test case wajib lulus" berarti menjalankan input melalui policy dan membandingkan keputusan, grade, dan reason code. Evaluator (feature builder RF-011, RAC RF-012, scorecard dan matrix RF-013) belum ada.
+The main problem: "required test cases must pass" means running the input through the policy and comparing decision, grade, and reason codes. The evaluator (feature builder RF-011, RAC RF-012, scorecard and matrix RF-013) does not exist yet.
 
-## Keputusan
+## Decision
 
-1. **Satu fungsi validasi.** `domain.ValidatePolicy(content, dictionary, checkInput)` menjalankan semua pemeriksaan atas isi yang tersimpan dan mengembalikan laporan. Submit dan `POST .../validate` memanggil fungsi yang sama, sehingga *dry run* dan submit tidak dapat berbeda pendapat. Path isu mengikuti endpoint pengeditan, diawali `scorecard.` dan `decision_matrix.`.
-2. **Kelengkapan.** Submit butuh scorecard, decision matrix, dan minimal satu test case `required` (`missing_section`, `no_required_test_cases`). Aturan RAC opsional: policy yang hanya memakai skor tetap bermakna, sedangkan policy tanpa skor atau tanpa matrix tidak dapat menghasilkan keputusan.
-3. **Test case sebagai data relasional dengan input JSONB.** `policy.test_cases` satu baris per case; `input` JSONB (Bagian 7.1 mengizinkan JSONB untuk *test input*), hasil yang diharapkan dalam kolom (`expected_outcome`, `expected_decision`, `expected_grade`, `expected_reason_codes`) dengan CHECK constraint. Trigger membekukan tabel bila versi induk bukan `DRAFT`. Ganti seluruhnya lewat `PUT`, seperti RAC, scorecard, dan matrix (ADR 0008..0010).
-4. **Dua jenis hasil.** `DECISION` (dengan keputusan, opsional grade dan reason code) atau `INPUT_VALIDATION_ERROR`. Yang kedua diperlukan karena Bagian 8 dan 12 menguji bahwa input tidak valid menjadi error, bukan `REJECT`.
-5. **Yang dapat diperiksa sekarang, diperiksa sekarang.** Referensi (variabel input dictionary, grade di matrix, reason code di RAC) dan input itu sendiri: input dijalankan terhadap `ValidateInput` dictionary (RF-005), sehingga case `DECISION` dengan input yang ditolak dictionary, atau case `INPUT_VALIDATION_ERROR` dengan input yang diterima, gagal saat itu juga. Domain policy tidak mengimpor domain dictionary; pemanggilan lewat port `DictionaryReader.CheckInput` yang diimplementasikan adapter infrastructure.
-6. **Yang belum dapat diperiksa, dilaporkan sebagai tertunda.** Eksekusi golden test terhadap evaluator dicantumkan di `pending_checks` (`golden_test_execution`) pada setiap laporan. Ia tidak pernah dilaporkan lulus. RF-013 menggantinya dengan eksekusi nyata dan submit menolak case wajib yang gagal.
-7. **`validate` memakai izin `policy:submit`.** Ia adalah dry run submit; analyst yang boleh submit perlu melihat alasan penolakan sebelum mencoba. Berlaku untuk status apa pun; versi beku diperiksa ulang terhadap dictionary yang dipinnya.
-8. **Snapshot format 2.** Snapshot memuat `test_cases`, ikut checksum. Snapshot format 1 yang sudah ada tidak ditulis ulang, karena checksum menutupinya; pembaca membedakannya lewat `format`.
+1. **One validation function.** `domain.ValidatePolicy(content, dictionary, checkInput)` runs all checks on the stored content and returns a report. Submit and `POST .../validate` call the same function, so the *dry run* and submit cannot disagree. Issue paths follow the editing endpoints, starting with `scorecard.` and `decision_matrix.`.
+2. **Completeness.** Submit needs a scorecard, a decision matrix, and at least one `required` test case (`missing_section`, `no_required_test_cases`). RAC rules are optional: a policy that uses only the score is still meaningful, while a policy without a score or without a matrix cannot produce a decision.
+3. **Test cases as relational data with JSONB input.** `policy.test_cases` has one row per case. `input` is JSONB (Section 7.1 allows JSONB for *test input*). Expected results are in columns (`expected_outcome`, `expected_decision`, `expected_grade`, `expected_reason_codes`) with CHECK constraints. A trigger freezes the table when the parent version is not `DRAFT`. Replace everything through `PUT`, like RAC, scorecard, and matrix (ADR 0008..0010).
+4. **Two kinds of result.** `DECISION` (with a decision, optionally grade and reason codes) or `INPUT_VALIDATION_ERROR`. The second is needed because Sections 8 and 12 test that invalid input becomes an error, not `REJECT`.
+5. **What can be checked now is checked now.** References (dictionary input variables, grades in the matrix, reason codes in the RAC) and the input itself: the input is run through the dictionary `ValidateInput` (RF-005), so a `DECISION` case with input that the dictionary rejects, or an `INPUT_VALIDATION_ERROR` case with input that is accepted, fails right then. The policy domain does not import the dictionary domain. The call goes through the port `DictionaryReader.CheckInput`, implemented by an infrastructure adapter.
+6. **What cannot be checked yet is reported as pending.** Executing golden tests against the evaluator is listed in `pending_checks` (`golden_test_execution`) in every report. It is never reported as passed. RF-013 replaces it with real execution, and submit then rejects required cases that fail.
+7. **`validate` uses the `policy:submit` permission.** It is a submit dry run. An analyst who may submit needs to see the rejection reasons before trying. It applies to any status. A frozen version is checked again against the dictionary it pinned.
+8. **Snapshot format 2.** The snapshot contains `test_cases`, which are part of the checksum. Existing format 1 snapshots are not rewritten, because the checksum covers them. Readers tell them apart by `format`.
 
-## Alternatif
+## Alternatives
 
-- **Menunda RF-010 sampai evaluator ada:** submit tetap menerima policy tanpa scorecard atau matrix, dan test case tidak bisa ditulis sampai M3. Memeriksa yang bisa sekarang dan menandai sisanya lebih jujur dan lebih berguna.
-- **Evaluator sederhana di RF-010:** akan menduplikasi RF-011..RF-013 dan memberi hasil "lulus" yang bisa berbeda dari evaluator sebenarnya.
-- **Melaporkan golden test sebagai lulus atau melewatinya diam-diam:** menyesatkan; `valid: true` akan dibaca sebagai "policy terbukti benar".
-- **Test case seluruhnya dalam satu kolom JSONB per versi:** tidak ada keunikan `case_code` atau CHECK konsistensi di database.
-- **Endpoint per test case:** pola ganti-seluruhnya sudah dipakai di semua bagian lain dan cukup untuk maksimum 100 case.
-- **`validate` dengan `policy:read`:** auditor dan approver dapat membaca isi, tetapi validasi adalah langkah analyst; izin ini bisa dibuka nanti tanpa memecah kontrak.
+- **Postpone RF-010 until the evaluator exists:** submit would still accept a policy without a scorecard or matrix, and test cases could not be written until M3. Checking what can be checked now and marking the rest is more honest and more useful.
+- **A simple evaluator in RF-010:** it would duplicate RF-011..RF-013 and give a "pass" result that can differ from the real evaluator.
+- **Reporting golden tests as passed or silently skipping them:** misleading. `valid: true` would be read as "the policy is proven correct".
+- **All test cases in one JSONB column per version:** no `case_code` uniqueness or consistency CHECKs in the database.
+- **Endpoint per test case:** the replace-everything pattern is already used in all other sections and is enough for at most 100 cases.
+- **`validate` with `policy:read`:** auditors and approvers can read the content, but validation is an analyst step. This permission can be opened later without breaking the contract.
 
-## Konsekuensi
+## Consequences
 
-- Semua bagian konten baru (mis. feature definition RF-011) masuk lewat `domain.Content`, `loadContent`, dan `ValidatePolicy`.
-- Test yang hanya ingin menyubmit harus melengkapi versi dulu (helper `submit` di test).
-- RF-013 menghapus `golden_test_execution` dari `pending_checks` hanya setelah eksekusi nyata dan test-nya ada.
-- Rollback migration menghapus semua test case (`AGENT_RUNBOOK.md`).
+- All new content sections (for example the feature definitions of RF-011) enter through `domain.Content`, `loadContent`, and `ValidatePolicy`.
+- Tests that only want to submit must complete the version first (the `submit` helper in tests).
+- RF-013 removes `golden_test_execution` from `pending_checks` only after real execution and its tests exist.
+- Migration rollback deletes all test cases (`docs/DEVELOPMENT.md`).

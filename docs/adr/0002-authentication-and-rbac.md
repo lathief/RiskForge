@@ -1,32 +1,32 @@
-# ADR 0002: Autentikasi JWT dan RBAC berbasis permission
+# ADR 0002: JWT authentication and permission-based RBAC
 
 - Status: Accepted
-- Tanggal: 2026-11-17
-- Tiket: RF-003
+- Date: 2026-11-17
+- Ticket: RF-003
 
-## Konteks
+## Context
 
-RF-003 membutuhkan login user demo, guard Goravel, permission matrix, dan test otorisasi negatif lewat driver Fiber. `SYSTEM_DESIGN.md` bagian 15.1 meminta token berumur terbatas, password di-hash, dan RBAC diverifikasi di server untuk setiap endpoint.
+RF-003 needs demo user login, a Goravel guard, a permission matrix, and negative authorization tests through the Fiber driver. `SYSTEM_DESIGN.md` section 15.1 asks for tokens with a limited lifetime, hashed passwords, and RBAC verified on the server for every endpoint.
 
-## Keputusan
+## Decision
 
-1. **Token:** guard JWT bawaan Goravel (HS256, `JWT_SECRET` minimal 32 karakter, TTL `JWT_TTL` menit, default 60). Token hanya berisi ID user.
-2. **Role dibaca dari database pada setiap request**, bukan disimpan di token. Mencabut role atau menonaktifkan user berlaku seketika, tanpa menunggu token kedaluwarsa. Biayanya dua query kecil per request terautentikasi.
-3. **Otorisasi berdasarkan permission, bukan nama role.** Matrix role ke permission ada di satu tempat, `app/modules/identity/domain/permission.go`. Route memakai `RequirePermission(<permission>)`. Larangan dari bagian 4 desain (admin tidak bisa approve, maker tidak bisa approve, approver tidak bisa mengedit draft, auditor read-only) diuji sebagai test unit dan test HTTP.
-4. **Fail closed:** `RequirePermission` tanpa `Authenticate` di depannya mengembalikan 401.
-5. **Login tidak membocorkan informasi:** user tidak dikenal, password salah, dan akun nonaktif menghasilkan respons 401 yang identik. User tidak dikenal tetap menjalankan satu perbandingan bcrypt agar waktu respons serupa.
-6. **Password:** bcrypt lewat `facades.Hash()`, cost minimal 10 (divalidasi saat startup), maksimal 72 byte.
-7. **API consumer** untuk MVP adalah user dengan role `API_CONSUMER` (`demo_loan_application`). Tabel `api_clients` dan token API terpisah ditunda sampai RF-014/RF-015 membutuhkannya untuk idempotency per client.
+1. **Token:** the built-in Goravel JWT guard (HS256, `JWT_SECRET` at least 32 characters, TTL `JWT_TTL` in minutes, default 60). The token contains only the user ID.
+2. **Roles are read from the database on every request**, not stored in the token. Revoking a role or deactivating a user takes effect immediately, without waiting for the token to expire. The cost is two small queries per authenticated request.
+3. **Authorization is based on permissions, not role names.** The role-to-permission matrix lives in one place, `app/modules/identity/domain/permission.go`. Routes use `RequirePermission(<permission>)`. The prohibitions from section 4 of the design (admin cannot approve, maker cannot approve, approver cannot edit drafts, auditor is read-only) are tested as unit tests and HTTP tests.
+4. **Fail closed:** `RequirePermission` without `Authenticate` in front of it returns 401.
+5. **Login does not leak information:** an unknown user, a wrong password, and an inactive account produce an identical 401 response. An unknown user still runs one bcrypt comparison so the response time is similar.
+6. **Password:** bcrypt through `facades.Hash()`, cost at least 10 (validated at startup), at most 72 bytes.
+7. **API consumer** for the MVP is a user with the role `API_CONSUMER` (`demo_loan_application`). A separate `api_clients` table and API tokens are deferred until RF-014/RF-015 need them for per-client idempotency.
 
-## Alternatif yang ditolak
+## Rejected alternatives
 
-- **Role di dalam klaim JWT:** tanpa query per request, tetapi pencabutan akses baru berlaku saat token kedaluwarsa.
-- **Pengecekan berdasarkan nama role di route:** aturan otorisasi akan tersebar di banyak file.
-- **Guard `session`:** butuh cookie dan state server, tidak cocok untuk API consumer.
+- **Roles inside the JWT claims:** no query per request, but revoking access only takes effect when the token expires.
+- **Checking role names in routes:** authorization rules would be spread across many files.
+- **`session` guard:** needs cookies and server state, which does not suit API consumers.
 
-## Konsekuensi
+## Consequences
 
-- Logout dan revocation token belum ada. Guard JWT Goravel memerlukan cache untuk blacklist token; ini ditunda sampai dibutuhkan. Untuk mencabut akses, nonaktifkan user.
-- Belum ada rate limit login per client/IP (RF-023). Sejak M1 hardening, beban CPU login dibatasi semaphore bcrypt; lihat `docs/adr/0003-bounded-password-hashing.md`.
-- `JWT_TTL` divalidasi saat startup (1 sampai 1440 menit). Guard Goravel mengubah nilai `0` menjadi token 100 tahun, jadi nilai itu ditolak.
-- Context yang diteruskan ke use case harus `ctx.Context()`, bukan `http.Context`. Driver Fiber mengembalikan `http.Context` ke pool setelah handler selesai, sementara `database/sql` masih memantaunya dari goroutine lain. Race detector menangkap ini saat RF-003.
+- Logout and token revocation do not exist yet. The Goravel JWT guard needs a cache for the token blacklist. This is deferred until it is needed. To revoke access, deactivate the user.
+- There is no per-client/IP login rate limit yet (RF-023). Since the M1 hardening, login CPU load is limited by a bcrypt semaphore. See `docs/adr/0003-bounded-password-hashing.md`.
+- `JWT_TTL` is validated at startup (1 to 1440 minutes). The Goravel guard turns the value `0` into a 100-year token, so that value is rejected.
+- The context passed to use cases must be `ctx.Context()`, not `http.Context`. The Fiber driver returns `http.Context` to a pool after the handler finishes, while `database/sql` still watches it from another goroutine. The race detector caught this during RF-003.

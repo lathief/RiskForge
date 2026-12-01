@@ -21,9 +21,9 @@ NETWORK="${PROJECT}_backend"
 root="$(pwd -W 2>/dev/null || pwd)"
 export MSYS_NO_PATHCONV=1
 
-[ -f .env.agent ] || { echo "missing .env.agent; run ./scripts/init-agent-env.sh" >&2; exit 1; }
+[ -f .env.dev ] || { echo "missing .env.dev; run ./scripts/init-dev-env.sh" >&2; exit 1; }
 docker network inspect "$NETWORK" >/dev/null 2>&1 || {
-  echo "network $NETWORK not found; start the stack: docker compose -p $PROJECT --env-file .env.agent up -d" >&2
+  echo "network $NETWORK not found; start the stack: docker compose -p $PROJECT --env-file .env.dev up -d" >&2
   exit 1
 }
 
@@ -41,7 +41,7 @@ docker run --rm -v "${root}/scripts/postman:/src:ro" -v "${TOOLS_VOLUME}:/tools"
 
 # The password reaches the container through an exported variable (`-e DEMO_PASSWORD`
 # without a value), so it never appears on a command line or in a file.
-DEMO_PASSWORD="$(sed -n 's/^DEMO_USER_PASSWORD=//p' .env.agent)"
+DEMO_PASSWORD="$(sed -n 's/^DEMO_USER_PASSWORD=//p' .env.dev)"
 export DEMO_PASSWORD
 docker run --rm --network "$NETWORK" --read-only --tmpfs /tmp \
   -v "${root}/api/postman:/postman:ro" -v "${root}/scripts/postman:/src:ro" -v "${TOOLS_VOLUME}:/tools:ro" \

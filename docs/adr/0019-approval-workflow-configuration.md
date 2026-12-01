@@ -1,37 +1,37 @@
-# ADR 0019: Konfigurasi approval workflow
+# ADR 0019: Approval workflow configuration
 
 - Status: Accepted
-- Tanggal: 2026-11-23
-- Tiket: RF-018 (`SYSTEM_DESIGN.md` bagian 7, 11, 11.5)
+- Date: 2026-11-23
+- Ticket: RF-018 (`SYSTEM_DESIGN.md` section 7, 11, 11.5)
 
-## Konteks
+## Context
 
-Bagian 11 menetapkan approval berjenjang yang tidak meng-hardcode jumlah tier: master workflow punya 1..N step sekuensial, masing-masing dengan role, scope, dan quorum approver berbeda. Approval request harus memakai snapshot versi workflow, sehingga perubahan workflow tidak memengaruhi request yang berjalan (11.3), dan konfigurasinya butuh izin admin terbatas. Bagian 7 menamai tabel `workflow_definitions`, `workflow_versions`, `workflow_steps`. Identity belum memiliki konsep scope approval.
+Section 11 defines tiered approval that does not hardcode the number of tiers. A master workflow has 1..N sequential steps, each with its own role, scope, and approver quorum. An approval request must use a snapshot of the workflow version, so a workflow change does not affect running requests (11.3). Configuring it needs a restricted admin permission. Section 7 names the tables `workflow_definitions`, `workflow_versions`, and `workflow_steps`. Identity has no concept of approval scope yet.
 
-## Keputusan
+## Decision
 
-1. **Satu workflow per produk dan policy scope**, unik `(product_id, policy_scope)`, sama dengan policy package. Submit (RF-019) memilih workflow dari produk dan scope package yang di-submit, tanpa tabel pemetaan tambahan.
-2. **Versi append-only, bukan draft.** Setiap perubahan adalah versi bernomor baru; versi saat ini adalah nomor tertinggi. Tidak ada status draft/aktif pada workflow: approval atas konfigurasi workflow sendiri adalah enhancement (11.3), dan tanpa itu draft hanya menambah keadaan. Versi dengan step yang sama persis dengan versi saat ini tidak disimpan.
-3. **Imutabilitas dijaga database.** Trigger menolak `UPDATE`/`DELETE` pada ketiga tabel; step hanya dapat ditambahkan dalam transaksi yang membuat versinya (`created_at = now()`); constraint trigger deferred menolak versi tanpa step saat commit. Request yang mem-pin `workflow_version_id` dengan demikian membaca tier yang sama selamanya, tanpa perlu menyalin snapshot JSON.
-4. **Role dibatasi ke role approver.** `required_role` harus role dengan `approval:act` menurut matriks identity (`ApproverRoles`). Konfigurasi tidak dapat membuat maker atau admin menjadi approver; matriks izin tetap satu-satunya tempat yang menentukan siapa boleh approve.
-5. **Scope sebagai kosakata tetap di identity.** `RISK_LEAD` dan `HEAD_OF_RISK` (`identitydomain.ApprovalScope`), seperti role. Step boleh tanpa scope. Penugasan scope ke user, dan pemeriksaannya saat aksi, adalah RF-019 karena baru di sana ada konsumennya.
-6. **Quorum** adalah jumlah approver berbeda per step, 1..5 (bawaan 1); 1..10 step. Batas menjaga konfigurasi dapat direview, bukan batas mesin.
-7. **Izin.** Menulis: `workflow:manage` (hanya `ADMIN`). Membaca: `approval:read` (approver, auditor) atau `workflow:manage`, lewat middleware baru `RequireAnyPermission`. OpenAPI menyatakannya dengan `x-required-permission: approval:read` dan `x-alternative-permissions: [workflow:manage]`, dan `ContractBehaviourTestSuite` memeriksa 401/403 terhadap kedua izin untuk setiap role demo.
-8. **Seeder demo** membuat workflow `KTA_DEMO`/`DEFAULT` versi 1 persis seperti Bagian 11.1.
+1. **One workflow per product and policy scope**, unique on `(product_id, policy_scope)`, the same as the policy package. Submit (RF-019) picks the workflow from the product and the scope of the submitted package, with no extra mapping table.
+2. **Append-only versions, no draft.** Every change is a new numbered version. The current version is the highest number. The workflow has no draft/active status. Approval of the workflow configuration itself is an enhancement (11.3), and without it a draft only adds states. A version whose steps are exactly the same as the current version is not stored.
+3. **The database enforces immutability.** Triggers reject `UPDATE`/`DELETE` on all three tables. Steps can only be added in the transaction that creates their version (`created_at = now()`). A deferred constraint trigger rejects a version without steps at commit. A request that pins `workflow_version_id` therefore reads the same tiers forever, with no need to copy a JSON snapshot.
+4. **Roles are limited to approver roles.** `required_role` must be a role with `approval:act` according to the identity matrix (`ApproverRoles`). Configuration cannot make a maker or an admin an approver. The permission matrix stays the only place that decides who may approve.
+5. **Scope as a fixed vocabulary in identity.** `RISK_LEAD` and `HEAD_OF_RISK` (`identitydomain.ApprovalScope`), like roles. A step may have no scope. Assigning scopes to users, and checking them at action time, belongs to RF-019, because that is the first consumer.
+6. **Quorum** is the number of distinct approvers per step, 1..5 (default 1), with 1..10 steps. The limits keep the configuration reviewable. They are not machine limits.
+7. **Permissions.** Write: `workflow:manage` (`ADMIN` only). Read: `approval:read` (approver, auditor) or `workflow:manage`, through the new middleware `RequireAnyPermission`. OpenAPI states this with `x-required-permission: approval:read` and `x-alternative-permissions: [workflow:manage]`, and `ContractBehaviourTestSuite` checks 401/403 against both permissions for every demo role.
+8. **The demo seeder** creates workflow `KTA_DEMO`/`DEFAULT` version 1 exactly as in Section 11.1.
 
-## Alternatif yang ditolak
+## Rejected alternatives
 
-| Alternatif | Alasan ditolak |
+| Alternative | Reason rejected |
 |---|---|
-| Satu workflow global untuk semua produk | Bagian 11 berbicara tentang master workflow yang dapat berbeda; workflow per produk tetap sederhana dan memberi tempat bagi produk berisiko tinggi. |
-| Snapshot JSON workflow di approval request | Versi sudah immutable di database; menyalinnya hanya menggandakan sumber kebenaran. |
-| `UPDATE` step di tempat dengan riwayat audit | Request yang berjalan akan melihat perubahan, melanggar 11.3. |
-| Scope bebas (string apa pun) | Salah ketik membuat step yang tidak pernah dapat dipenuhi; kosakata tetap ditolak di validasi. |
-| Menolak dua step dengan role dan scope sama | Tidak dilarang desain; apakah satu orang boleh menyetujui dua tier diputuskan oleh state machine (RF-019). |
-| Memberi `ADMIN` izin `approval:read` | Izin itu juga akan membuka approval request; admin hanya perlu membaca konfigurasi yang ia kelola. |
+| One global workflow for all products | Section 11 speaks of master workflows that can differ. A workflow per product stays simple and leaves room for high-risk products. |
+| A JSON snapshot of the workflow in the approval request | The version is already immutable in the database. Copying it only duplicates the source of truth. |
+| `UPDATE` steps in place with an audit history | Running requests would see the change, which violates 11.3. |
+| Free scope (any string) | A typo creates a step that can never be fulfilled. A fixed vocabulary is rejected in validation. |
+| Reject two steps with the same role and scope | The design does not forbid it. Whether one person may approve two tiers is decided by the state machine (RF-019). |
+| Give `ADMIN` the `approval:read` permission | That permission would also open approval requests. An admin only needs to read the configuration they manage. |
 
-## Konsekuensi
+## Consequences
 
-- RF-019 memanggil `WorkflowService.CurrentVersion(product, scope)` saat submit dan menyimpan id versinya; produk tanpa workflow tidak dapat di-submit ke approval.
-- *(Diubah pada review M4.)* Perubahan workflow ditulis sebagai audit event `APPROVAL_WORKFLOW_CREATED` dan `APPROVAL_WORKFLOW_VERSION_CREATED` dalam transaksi yang sama (Bagian 11.3); pencarian audit adalah RF-022.
-- Menambah role approver baru di matriks identity otomatis membuatnya dapat dipakai di step.
+- RF-019 calls `WorkflowService.CurrentVersion(product, scope)` on submit and stores its version id. A product without a workflow cannot be submitted for approval.
+- *(Changed in the M4 review.)* Workflow changes are written as the audit events `APPROVAL_WORKFLOW_CREATED` and `APPROVAL_WORKFLOW_VERSION_CREATED` in the same transaction (Section 11.3). Audit search is RF-022.
+- Adding a new approver role to the identity matrix automatically makes it usable in steps.

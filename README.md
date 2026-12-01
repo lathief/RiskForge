@@ -48,10 +48,10 @@ Stated here so that nobody has to discover them. Each one is a row of [BACKLOG.m
 Prerequisites: Docker Engine with Compose v2, and Bash (Git Bash on Windows).
 
 ```sh
-./scripts/init-agent-env.sh                                   # random local secrets in .env.agent
-docker compose -p rf-dev --env-file .env.agent up -d          # API on 127.0.0.1:3000 + PostgreSQL
-docker compose -p rf-dev --env-file .env.agent exec -T api ./artisan migrate
-docker compose -p rf-dev --env-file .env.agent exec -T api ./artisan db:seed
+./scripts/init-dev-env.sh                                   # random local secrets in .env.dev
+docker compose -p rf-dev --env-file .env.dev up -d          # API on 127.0.0.1:3000 + PostgreSQL
+docker compose -p rf-dev --env-file .env.dev exec -T api ./artisan migrate
+docker compose -p rf-dev --env-file .env.dev exec -T api ./artisan db:seed
 curl http://127.0.0.1:3000/health/ready                       # first start compiles the app: retry for a minute or two if refused
 ```
 
@@ -100,7 +100,7 @@ Every route except `/health/*` can answer `503 SERVICE_BUSY` with `Retry-After: 
 
 ## Documentation
 
-The guides in `docs/` are in English. The design, the ADRs, and the runbook are in Indonesian.
+All documentation is in English. The design, the ADRs, and the development guide were written in Indonesian and translated in DOC-002; only `README.id.md` stays in Indonesian.
 
 | Guide | Contents |
 |---|---|
@@ -115,12 +115,12 @@ The guides in `docs/` are in English. The design, the ADRs, and the runbook are 
 | [STRESS.md](docs/STRESS.md), [SECURITY_TESTING.md](docs/SECURITY_TESTING.md), [BENCHMARK.md](docs/BENCHMARK.md) | Overload and recovery, where each security property is tested, and the performance baseline. |
 | [BACKLOG.md](docs/BACKLOG.md), [VERIFICATION.md](docs/VERIFICATION.md) | Open findings, and the evidence recorded for each accepted ticket. |
 | [docs/README.md](docs/README.md) | Documentation index and what each folder contains. |
-| [docs/adr/](docs/adr/), [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md) | Architecture Decision Records and the full design specification (Indonesian). |
-| [AGENT_RUNBOOK.md](AGENT_RUNBOOK.md) | Exact commands and conventions for developers and AI coding assistants (Indonesian). |
+| [docs/adr/](docs/adr/), [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md) | Architecture Decision Records and the full design specification. |
+| [DEVELOPMENT.md](docs/DEVELOPMENT.md) | Exact commands and conventions for developers and AI coding assistants. |
 
 ## How this was built
 
-The project was developed with the help of an AI coding assistant, under the rules of `SYSTEM_DESIGN.md` section 0: one ticket at a time, each with acceptance criteria, tests, an ADR when a decision is made, a review, and the commands that were run recorded in [VERIFICATION.md](docs/VERIFICATION.md). That is also why the repository has an `AGENT_RUNBOOK.md` and an `.env.agent` file.
+The project was developed with the help of an AI coding assistant, under the rules of `SYSTEM_DESIGN.md` section 0: one ticket at a time, each with acceptance criteria, tests, an ADR when a decision is made, a review, and the commands that were run recorded in [VERIFICATION.md](docs/VERIFICATION.md). The command reference used for that work, by people and assistants alike, is [DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## Roadmap
 

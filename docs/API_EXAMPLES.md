@@ -6,7 +6,7 @@ Working `curl` calls for every implemented operation. Responses below were captu
 
 ```sh
 B=http://127.0.0.1:3000
-PW=$(sed -n 's/^DEMO_USER_PASSWORD=//p' .env.agent)
+PW=$(sed -n 's/^DEMO_USER_PASSWORD=//p' .env.dev)
 
 token() {
   curl -s -X POST $B/api/v1/auth/login -H 'Content-Type: application/json' \

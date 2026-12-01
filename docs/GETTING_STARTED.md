@@ -18,15 +18,15 @@ On Windows, also run `git config core.autocrlf input` before cloning, or make su
 ```sh
 git clone https://github.com/lathief/RiskForge.git
 cd RiskForge
-./scripts/init-agent-env.sh
+./scripts/init-dev-env.sh
 ```
 
-`init-agent-env.sh` creates `.env.agent` (git-ignored) with random `APP_KEY`, `DB_PASSWORD`, `JWT_SECRET`, and `DEMO_USER_PASSWORD`. Re-running it only adds missing keys; it never overwrites values, because changing `DB_PASSWORD` would lock you out of an existing database volume.
+`init-dev-env.sh` creates `.env.dev` (git-ignored) with random `APP_KEY`, `DB_PASSWORD`, `JWT_SECRET`, and `DEMO_USER_PASSWORD`. Re-running it only adds missing keys; it never overwrites values, because changing `DB_PASSWORD` would lock you out of an existing database volume.
 
 ## 3. Start the stack
 
 ```sh
-docker compose -p rf-dev --env-file .env.agent up -d
+docker compose -p rf-dev --env-file .env.dev up -d
 ```
 
 The first start downloads modules and compiles the app, so wait a minute or two. `-p rf-dev` is the Compose project name; it keeps this environment's network and volumes separate from test environments (`rf-test-*`). PostgreSQL has no host port; only the API is published, on `127.0.0.1:3000`.
@@ -39,8 +39,8 @@ curl -fsS http://127.0.0.1:3000/health/ready   # {"status":"ok"}  database is re
 ## 4. Create the schema and demo data
 
 ```sh
-docker compose -p rf-dev --env-file .env.agent exec -T api ./artisan migrate
-docker compose -p rf-dev --env-file .env.agent exec -T api ./artisan db:seed
+docker compose -p rf-dev --env-file .env.dev exec -T api ./artisan migrate
+docker compose -p rf-dev --env-file .env.dev exec -T api ./artisan db:seed
 ```
 
 The seeders create synthetic demo users, the demo product `KTA_DEMO`, the eight-variable demo data dictionary, and a complete first draft of the KTA_DEMO policy (RAC rules, scorecard, decision matrix, and six golden test cases). They also submit and activate that policy as version 1, so the decision API answers at once, and seed the two-tier approval workflow (`RISK_LEAD`, then `HEAD_OF_RISK`). They refuse to run unless `APP_ENV` is `local` or `testing`.
@@ -53,12 +53,12 @@ The seeders create synthetic demo users, the demo product `KTA_DEMO`, the eight-
 | `demo_auditor` | `AUDITOR` | Read-only access, and the only role that searches the audit log and the decision history (`GET /audit/events`, `GET /audit/decisions`, RF-022). |
 | `demo_loan_application` | `API_CONSUMER` | The Loan Application client; calls the decision API (M3). |
 
-All demo users share the password stored as `DEMO_USER_PASSWORD` in `.env.agent`.
+All demo users share the password stored as `DEMO_USER_PASSWORD` in `.env.dev`.
 
 ## 5. First authenticated request
 
 ```sh
-PW=$(sed -n 's/^DEMO_USER_PASSWORD=//p' .env.agent)
+PW=$(sed -n 's/^DEMO_USER_PASSWORD=//p' .env.dev)
 
 TOKEN=$(curl -s -X POST http://127.0.0.1:3000/api/v1/auth/login \
   -H 'Content-Type: application/json' \
@@ -83,9 +83,9 @@ Tests run in a separate, disposable Compose project so they never touch `rf-dev`
 
 ```sh
 P=rf-test-local
-docker compose -p $P --env-file .env.agent up -d db
-docker compose -p $P --env-file .env.agent run --rm --no-deps -e HASH_BCRYPT_ROUNDS=4 api go test -race -timeout 25m ./...
-docker compose -p $P --env-file .env.agent down -v --remove-orphans
+docker compose -p $P --env-file .env.dev up -d db
+docker compose -p $P --env-file .env.dev run --rm --no-deps -e HASH_BCRYPT_ROUNDS=4 api go test -race -timeout 25m ./...
+docker compose -p $P --env-file .env.dev down -v --remove-orphans
 ```
 
 `HASH_BCRYPT_ROUNDS=4` is required; see [TESTING.md](TESTING.md).
@@ -93,9 +93,9 @@ docker compose -p $P --env-file .env.agent down -v --remove-orphans
 ## 8. Stop or reset
 
 ```sh
-docker compose -p rf-dev --env-file .env.agent stop        # stop, keep data
-docker compose -p rf-dev --env-file .env.agent down        # remove containers, keep data
-docker compose -p rf-dev --env-file .env.agent down -v     # also DELETE the rf-dev database
+docker compose -p rf-dev --env-file .env.dev stop        # stop, keep data
+docker compose -p rf-dev --env-file .env.dev down        # remove containers, keep data
+docker compose -p rf-dev --env-file .env.dev down -v     # also DELETE the rf-dev database
 ```
 
 `down -v` is destructive. Always pass an explicit `-p`.
@@ -104,10 +104,10 @@ docker compose -p rf-dev --env-file .env.agent down -v     # also DELETE the rf-
 
 | Symptom | Cause and fix |
 |---|---|
-| `required variable APP_KEY is missing` | `.env.agent` is missing or old. Run `./scripts/init-agent-env.sh`. |
-| `/health/live` refuses connections right after `up` | The container is still compiling. Check `docker compose -p rf-dev --env-file .env.agent logs -f api`. |
+| `required variable APP_KEY is missing` | `.env.dev` is missing or old. Run `./scripts/init-dev-env.sh`. |
+| `/health/live` refuses connections right after `up` | The container is still compiling. Check `docker compose -p rf-dev --env-file .env.dev logs -f api`. |
 | `/usr/bin/env: 'bash\r'` | `artisan` or a script has CRLF line endings. Convert it to LF. |
-| Port 3000 is in use | Set `RISKFORGE_HOST_PORT=3001` in `.env.agent` and restart. |
+| Port 3000 is in use | Set `RISKFORGE_HOST_PORT=3001` in `.env.dev` and restart. |
 | Login returns 401 with the right password | Users were seeded earlier with a different `DEMO_USER_PASSWORD`. Seeders never overwrite users; reset with `down -v`, then migrate and seed again. |
 | Tests fail with `408` on login | Tests were run without `-e HASH_BCRYPT_ROUNDS=4`. |
 | `relation "roles" already exists` after a reset | `./artisan migrate:fresh` was used; it does not handle the per-module schemas. Use `./artisan migrate:reset && ./artisan migrate`, or `down -v` if the database is already half-built. See [SCRIPTS.md](SCRIPTS.md). |

@@ -43,7 +43,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 ID="$(echo "$ID" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9\n-' '-' | cut -c1-30)"
-[ -f .env.agent ] || ./scripts/init-agent-env.sh >/dev/null
+[ -f .env.dev ] || ./scripts/init-dev-env.sh >/dev/null
 LOGDIR="storage/ci/$ID"
 mkdir -p "$LOGDIR"
 

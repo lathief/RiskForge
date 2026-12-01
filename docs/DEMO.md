@@ -3,7 +3,7 @@
 One story with synthetic data, from a loan application asking for a decision to a policy change that two approvers publish and that changes the next decision. It runs from a fresh Compose project and a fresh database with one command, and every step checks what it prints.
 
 ```sh
-./scripts/init-agent-env.sh                  # once: random local secrets in .env.agent
+./scripts/init-dev-env.sh                  # once: random local secrets in .env.dev
 ./scripts/demo.sh --project rf-live-demo     # start, migrate, seed, run the story, remove the project
 ```
 
@@ -11,7 +11,7 @@ The first start compiles the application and takes a few minutes. The script use
 
 ## The synthetic people and applicants
 
-All accounts are created by the seeder and share the password in `DEMO_USER_PASSWORD` of `.env.agent`. Nothing here is real data, and the policy is an illustration, not a calibrated credit model ([DOMAIN_GUIDE.md](DOMAIN_GUIDE.md)).
+All accounts are created by the seeder and share the password in `DEMO_USER_PASSWORD` of `.env.dev`. Nothing here is real data, and the policy is an illustration, not a calibrated credit model ([DOMAIN_GUIDE.md](DOMAIN_GUIDE.md)).
 
 | Account | Role | What it does in the story |
 |---|---|---|
@@ -45,7 +45,7 @@ Liveness and readiness are public; readiness also reaches PostgreSQL.
     HTTP 200 {"status":"ok"}
 
 ## 2. Six synthetic people, six roles
-Every demo account shares one password from DEMO_USER_PASSWORD (generated in .env.agent).
+Every demo account shares one password from DEMO_USER_PASSWORD (generated in .env.dev).
     demo_analyst           roles=["RISK_ANALYST"]
     demo_approver_1        roles=["RISK_APPROVER"]
     demo_approver_2        roles=["RISK_APPROVER"]

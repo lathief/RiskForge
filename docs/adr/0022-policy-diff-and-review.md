@@ -1,34 +1,34 @@
-# ADR 0022: Policy diff dan approval review
+# ADR 0022: Policy diff and approval review
 
 - Status: Accepted
-- Tanggal: 2026-11-23
-- Tiket: RF-021 (`SYSTEM_DESIGN.md` bagian 11.4, 11.8)
+- Date: 2026-11-23
+- Ticket: RF-021 (`SYSTEM_DESIGN.md` section 11.4, 11.8)
 
-## Konteks
+## Context
 
-Bagian 11.4 meminta approver melihat perubahan dibandingkan versi aktif: aturan RAC yang ditambah, diubah, atau dihapus; perubahan karakteristik, bin, dan poin scorecard; batas, grade, dan keputusan matrix; perubahan input dictionary dan rumus turunan; serta hasil regression test dan ringkasan dampak simulasi. Tabel rencana Bagian 13.1 menaruh diff di `GET /approval-requests/{id}`.
+Section 11.4 asks that an approver sees the changes compared with the active version: RAC rules that are added, changed, or removed. Changes to scorecard characteristics, bins, and points. Changes to matrix thresholds, grades, and decisions. Changes to dictionary inputs and derived formulas. The results of regression tests and a summary of the simulation impact. The planning table in Section 13.1 puts the diff in `GET /approval-requests/{id}`.
 
-## Keputusan
+## Decision
 
-1. **Diff di domain policy, murni.** `CompareVersions(base, target)` bekerja atas `Content` dan dictionary yang sudah ada (tabel isi draft atau versi beku yang dikunci trigger), tanpa database. Item dikenali dengan kunci stabil: `rule_code`, kode karakteristik, urutan bin dan baris matrix, kode variabel, kode test case. Nilai berupa teks persis seperti tersimpan, sehingga reviewer membaca nilai yang sama dengan yang dievaluasi.
-2. **Input test case dibandingkan dalam bentuk kanonik** (kunci terurut), agar urutan kunci JSON bukan perubahan.
-3. **Rumus turunan bukan item diff.** Rumus ada di kode dan berubah hanya bersama versi evaluator (Bagian 8.2); snapshot memuat `evaluator_version`, yang ditolak saat evaluasi bila tidak didukung.
-4. **Base bawaan adalah versi aktif.** Bila target adalah versi aktif atau tidak ada versi aktif, base adalah versi asal clone; tanpa keduanya tidak ada base. Base eksplisit harus dari paket yang sama.
-5. **Hasil test dan dampak memakai inti evaluasi yang sama.** Laporan validasi target (`ValidatePolicy`, termasuk golden test) dan dampak: test case target dijalankan dengan base dan target (`CompilePolicy`, `RunTestCases`), lalu dibandingkan keputusan, grade, dan reason code sebagai himpunan.
-6. **Operasi review tersendiri.** `GET /approval-requests/{request_id}/review` mengembalikan request dan perbandingan; `GET /approval-requests/{id}` dan daftar tetap ringan karena tidak mengompilasi dua policy per baris. `GET /policy-versions/{version_id}/diff` melayani analyst sebelum submit.
-7. **Base dihitung saat dibaca, bukan disimpan.** Review menunjukkan perbandingan dengan versi aktif pada saat panggilan, yaitu yang akan digantikan bila approval terakhir mem-publish.
+1. **The diff lives in the policy domain and is pure.** `CompareVersions(base, target)` works on the existing `Content` and dictionary (draft content tables, or frozen versions that triggers lock), with no database. Items are identified by stable keys: `rule_code`, characteristic code, the order of bins and matrix rows, variable code, test case code. Values are text exactly as stored, so the reviewer reads the same values that are evaluated.
+2. **Test case inputs are compared in canonical form** (sorted keys), so JSON key order is not a change.
+3. **Derived formulas are not diff items.** Formulas are in code and change only together with the evaluator version (Section 8.2). The snapshot contains `evaluator_version`, which is rejected at evaluation if it is not supported.
+4. **The default base is the active version.** If the target is the active version or there is no active version, the base is the version it was cloned from. With neither, there is no base. An explicit base must come from the same package.
+5. **Test results and impact use the same evaluation core.** The validation report of the target (`ValidatePolicy`, including golden tests) and the impact: the test cases of the target are run with the base and the target (`CompilePolicy`, `RunTestCases`), and then the decisions, grades, and reason codes are compared as sets.
+6. **Review is its own operation.** `GET /approval-requests/{request_id}/review` returns the request and the comparison. `GET /approval-requests/{id}` and the list stay light because they do not compile two policies per row. `GET /policy-versions/{version_id}/diff` serves the analyst before submit.
+7. **The base is computed at read time, not stored.** The review shows the comparison with the active version at the time of the call, which is the version that will be replaced if the last approval publishes.
 
-## Alternatif yang ditolak
+## Rejected alternatives
 
-| Alternatif | Alasan ditolak |
+| Alternative | Reason rejected |
 |---|---|
-| Diff di dalam `GET /approval-requests/{id}` | Setiap baca request dan setiap item daftar akan memuat dan mengompilasi dua versi. |
-| Diff JSON snapshot generik (JSON Patch) | Tidak dapat dibaca reviewer non-teknis dan bergantung pada tata letak snapshot. |
-| Menyimpan diff saat submit | Versi aktif dapat berubah sebelum review; diff tersimpan bisa menyesatkan. |
-| Mencocokkan baris matrix dengan rentang skor | Rentang yang bergeser akan tampak sebagai hapus+tambah; urutan lebih mudah dibaca. |
+| The diff inside `GET /approval-requests/{id}` | Every request read and every list item would load and compile two versions. |
+| A generic JSON snapshot diff (JSON Patch) | A non-technical reviewer cannot read it, and it depends on the snapshot layout. |
+| Store the diff at submit | The active version can change before the review, so a stored diff can mislead. |
+| Match matrix rows by score range | A shifted range would look like a delete plus an add. Order is easier to read. |
 
-## Konsekuensi
+## Consequences
 
-- Satu review mengompilasi hingga tiga policy (target untuk validasi dan untuk impact, base sekali) dan menjalankan test case hingga tiga kali; biayanya sekitar tiga kali `validate` dan tidak di-cache (`BACKLOG.md` M4-SEC-04).
-- Baris matrix yang disisipkan di tengah tampak sebagai beberapa baris `MODIFIED` dan satu `ADDED`.
-- Dampak hanya atas test case tersimpan; backtesting historis adalah v1.1.
+- One review compiles up to three policies (the target for validation and for impact, the base once) and runs the test cases up to three times. The cost is about three times `validate` and is not cached (`BACKLOG.md` M4-SEC-04).
+- A matrix row inserted in the middle appears as several `MODIFIED` rows and one `ADDED`.
+- Impact covers only stored test cases. Historical backtesting is v1.1.

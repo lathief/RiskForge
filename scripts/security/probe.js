@@ -169,7 +169,7 @@ async function login(username) {
   check("an invalid X-Request-ID is replaced, not echoed", !crlf || crlf.headers.get("x-request-id") !== "abcdefgh\u2028injected");
   const longId = await call("GET", "/health/live", { headers: { "X-Request-ID": "a".repeat(200) } });
   check("an over-long X-Request-ID is replaced", longId.headers.get("x-request-id") !== "a".repeat(200));
-  for (const path of ["/.env", "/.git/config", "/storage/logs/activity.log", "/swagger/../.env", "/public/../.env.agent", "/api/v1/../../.env"]) {
+  for (const path of ["/.env", "/.git/config", "/storage/logs/activity.log", "/swagger/../.env", "/public/../.env.dev", "/api/v1/../../.env"]) {
     const r = await call("GET", path);
     check(`${path} is not served`, r.status === 404 && !/APP_KEY|JWT_SECRET|DB_PASSWORD|\[core\]/.test(r.text), `got ${r.status}`);
   }

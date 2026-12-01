@@ -1,34 +1,34 @@
-# ADR 0015: Decision API dan resolusi policy aktif
+# ADR 0015: Decision API and active policy resolution
 - Status: Accepted
-- Tanggal: 2026-11-27
-- Tiket: RF-014 (`SYSTEM_DESIGN.md` bagian 7.2, 9.2, 9.3, 10, 13)
+- Date: 2026-11-27
+- Ticket: RF-014 (`SYSTEM_DESIGN.md` sections 7.2, 9.2, 9.3, 10, 13)
 
-## Konteks
-RF-011 sampai RF-013 menghasilkan inti evaluasi murni. RF-014 membuka inti itu lewat HTTP untuk API consumer: `POST /api/v1/decisions/evaluate`. Tiga hal belum ada: tabel penunjuk policy aktif (`active_policy_bindings`, Bagian 7.2), cara sebuah versi menjadi `ACTIVE` (workflow approval dan publish atomik adalah M4, RF-018 sampai RF-020), dan penyimpanan hasil serta idempotency (RF-015).
+## Context
+RF-011 to RF-013 produced a pure evaluation core. RF-014 exposes that core over HTTP for API consumers: `POST /api/v1/decisions/evaluate`. Three things do not exist yet: the table that points to the active policy (`active_policy_bindings`, Section 7.2), the way a version becomes `ACTIVE` (the approval workflow and atomic publish are M4, RF-018 to RF-020), and result storage and idempotency (RF-015).
 
-## Keputusan
-1. **Satu endpoint, tanpa persistensi.** `POST /decisions/evaluate` mengembalikan keputusan dan trace lengkap, tetapi tidak menyimpan apa pun dan belum memiliki `decision_id`, `GET /decisions/{id}`, atau `Idempotency-Key` (semua RF-015). Header itu tidak dibaca, dan OpenAPI menyatakannya. Karena evaluasi murni, request yang sama memberi respons yang sama selama versi aktif sama; itu bukan jaminan idempotency.
-2. **Modul `decision` terpisah** (`application` dengan port `PolicyResolver`/`ResolvedPolicy`, `infrastructure` sebagai adapter ke modul policy dan dictionary). Use case tidak mengimpor modul lain; tipe hasilnya (`Outcome`, jejak aturan dan skor) milik modul decision. Controller hanya memetakan error ke HTTP.
-3. **Tabel `policy.active_policy_bindings`** (`package_id` sebagai primary key, `policy_version_id` unik). Trigger menolak penunjuk ke versi yang bukan `ACTIVE` dan versi paket lain (Bagian 7.2: pointer tidak pernah menunjuk draft). Satu baris per paket berarti satu versi aktif per product dan scope. Migration juga dimasukkan ke daftar `TRUNCATE` test.
-4. **Resolusi sekali di awal.** `PolicyService.ActiveVersion` membaca satu baris (join paket, binding, versi), memeriksa produk (`404` bila tidak ada, `409 POLICY_NOT_ACTIVE` bila nonaktif atau tanpa binding), dan memverifikasi checksum snapshot. Snapshot yang rusak atau bukan `ACTIVE` adalah kesalahan server, bukan "tidak ada policy". Evaluasi memakai snapshot beku itu saja, tidak membaca tabel konten lagi, sehingga publish saat request berjalan tidak memengaruhinya (Bagian 9.3, 10.6).
-5. **`ParseSnapshot` (kebalikan `BuildSnapshot`)** membaca dictionary, aturan, scorecard, dan matrix dari snapshot; format atau versi evaluator yang tidak dikenal adalah `ErrUnsupportedSnapshot` (konfigurasi), bukan tebakan. Test case tidak dibaca. Kompilasi terjadi per request sampai cache RF-016.
-6. **Aktivasi hanya lewat seeder pengembangan.** `DemoActivePolicySeeder` (hanya `APP_ENV` local/testing; jalan lewat `db:seed`) men-submit draft demo lewat `PolicyService.Submit` (validasi penuh dan golden test harus lulus), lalu dalam satu transaksi memindahkan `PENDING_APPROVAL -> APPROVED -> ACTIVE` dan mengikatnya. Ini jalan pintas yang diizinkan Bagian 17 untuk demo sebelum workflow approval ada, bukan bagian API. Tidak ada endpoint atau use case produksi yang melewati approval. Seeder tidak mengubah paket yang sudah punya versi aktif dan hanya mencatat peringatan bila draft demo tidak lengkap.
-7. **Kontrak input.** Body: `application_id`, `product_code`, `applicant`. Kunci tak dikenal di tingkat atas ditolak (`not_allowed`). Di dalam `applicant`: kunci yang bukan variabel dictionary ditolak (`unknown_variable`, agar salah ketik tidak menjadi `null` diam-diam), nilai turunan ditolak (`derived_not_allowed`), uang berupa angka JSON ditolak (`invalid_type`). Semua masalah dilaporkan sekaligus dengan path `applicant.<variabel>`, status 422 `INPUT_VALIDATION_ERROR`. Data tidak valid tidak pernah menjadi `REJECT`.
-8. **Pemetaan error** (Bagian 10.5, 13.4): 401, 403 (izin `decision:evaluate`), 404 `PRODUCT_NOT_FOUND`, 409 `POLICY_NOT_ACTIVE`, 422 input, 500 `POLICY_CONFIGURATION_ERROR` dan `EVALUATION_ERROR` untuk kegagalan teknis. Penyebab dicatat di `error.log`, tidak dikembalikan. Respons error tidak pernah memuat keputusan.
-9. **Bentuk respons** mengikuti Bagian 13.3 dengan penyimpangan terdokumentasi: `policy_version` adalah objek (`id`, `number`, `checksum`) karena versi policy adalah bilangan bulat, bukan "1.0"; `bin` adalah label (nullable) dengan `bin_order`; ditambah `derived_features` (nilai eksak dan versi rumus, Bagian 8 kontrak 5), `refer_flag`, `base_score`, `rac_not_evaluated`, `matrix`, dan input yang dipakai tiap aturan. `execution_ms` sengaja tidak ada: nilai yang berubah tiap panggilan merusak respons yang dapat diulang untuk idempotency (RF-015), dan bukan hasil benchmark.
-10. **Otorisasi.** Izin `decision:evaluate` hanya dimiliki `API_CONSUMER`. Pembatasan per produk ("produk yang diotorisasi", Bagian 4) membutuhkan `api_clients` yang belum ada; semua consumer dapat mengevaluasi semua produk untuk sekarang.
+## Decision
+1. **One endpoint, no persistence.** `POST /decisions/evaluate` returns the decision and the full trace, but stores nothing and does not yet have `decision_id`, `GET /decisions/{id}`, or `Idempotency-Key` (all RF-015). That header is not read, and OpenAPI says so. Because evaluation is pure, the same request gives the same response while the active version is the same. That is not an idempotency guarantee.
+2. **A separate `decision` module** (`application` with the ports `PolicyResolver`/`ResolvedPolicy`, `infrastructure` as the adapter to the policy and dictionary modules). The use case does not import other modules. Its result types (`Outcome`, rule and score trace) belong to the decision module. The controller only maps errors to HTTP.
+3. **Table `policy.active_policy_bindings`** (`package_id` as primary key, `policy_version_id` unique). A trigger rejects a pointer to a version that is not `ACTIVE` and to a version of another package (Section 7.2: the pointer never points to a draft). One row per package means one active version per product and scope. The migration is also added to the test `TRUNCATE` list.
+4. **Resolve once at the start.** `PolicyService.ActiveVersion` reads one row (join of package, binding, version), checks the product (`404` if absent, `409 POLICY_NOT_ACTIVE` if inactive or without a binding), and verifies the snapshot checksum. A corrupt snapshot or one that is not `ACTIVE` is a server error, not "no policy". Evaluation uses only that frozen snapshot and does not read the content tables again, so a publish while the request is running does not affect it (Sections 9.3, 10.6).
+5. **`ParseSnapshot` (the inverse of `BuildSnapshot`)** reads the dictionary, rules, scorecard, and matrix from the snapshot. An unknown format or evaluator version is `ErrUnsupportedSnapshot` (configuration), not a guess. Test cases are not read. Compilation happens per request until the RF-016 cache.
+6. **Activation only through the development seeder.** `DemoActivePolicySeeder` (only `APP_ENV` local/testing, run through `db:seed`) submits the demo draft through `PolicyService.Submit` (full validation and golden tests must pass), then in one transaction moves `PENDING_APPROVAL -> APPROVED -> ACTIVE` and binds it. This is a shortcut that Section 17 allows for demos before the approval workflow exists. It is not part of the API. No production endpoint or use case bypasses approval. The seeder does not change a package that already has an active version and only logs a warning if the demo draft is incomplete.
+7. **Input contract.** Body: `application_id`, `product_code`, `applicant`. Unknown top-level keys are rejected (`not_allowed`). Inside `applicant`: keys that are not dictionary variables are rejected (`unknown_variable`, so a typo does not silently become `null`), derived values are rejected (`derived_not_allowed`), and money as a JSON number is rejected (`invalid_type`). All problems are reported at once with the path `applicant.<variable>`, status 422 `INPUT_VALIDATION_ERROR`. Invalid data never becomes `REJECT`.
+8. **Error mapping** (Sections 10.5, 13.4): 401, 403 (permission `decision:evaluate`), 404 `PRODUCT_NOT_FOUND`, 409 `POLICY_NOT_ACTIVE`, 422 input, 500 `POLICY_CONFIGURATION_ERROR` and `EVALUATION_ERROR` for technical failures. The cause is logged in `error.log` and not returned. An error response never contains a decision.
+9. **Response shape** follows Section 13.3 with documented deviations: `policy_version` is an object (`id`, `number`, `checksum`) because the policy version is an integer, not "1.0". `bin` is a label (nullable) with `bin_order`. Added are `derived_features` (exact value and formula version, Section 8 contract 5), `refer_flag`, `base_score`, `rac_not_evaluated`, `matrix`, and the inputs used by each rule. `execution_ms` is deliberately absent: a value that changes on every call breaks a repeatable response for idempotency (RF-015), and it is not a benchmark result.
+10. **Authorization.** The permission `decision:evaluate` belongs only to `API_CONSUMER`. Per-product restriction ("authorized products", Section 4) needs `api_clients`, which does not exist yet. For now all consumers can evaluate all products.
 
-## Alternatif yang ditolak
-| Alternatif | Alasan ditolak |
+## Rejected alternatives
+| Alternative | Reason rejected |
 |---|---|
-| Membuat `decision_id` sementara tanpa persistensi | Id yang tidak dapat dibaca kembali menyesatkan klien; ditambahkan bersama penyimpanan di RF-015. |
-| Mengevaluasi versi `PENDING_APPROVAL` terbaru bila tidak ada yang aktif | Melewati approval. Policy yang belum disetujui tidak boleh memutuskan. |
-| Endpoint atau use case aktivasi langsung | Bypass approval yang dilarang; workflow adalah M4. |
-| Membaca konten dari tabel alih-alih snapshot | Dua sumber kebenaran; snapshot dan checksum adalah yang disetujui. |
-| Mengabaikan kunci applicant yang tidak dikenal | Salah ketik pada variabel opsional menjadi `null`, mengubah skor tanpa terlihat. |
+| Creating a temporary `decision_id` without persistence | An id that cannot be read back misleads clients. It is added together with storage in RF-015. |
+| Evaluating the latest `PENDING_APPROVAL` version when none is active | Bypasses approval. A policy that has not been approved must not decide. |
+| An activation endpoint or use case | An approval bypass, which is forbidden. The workflow is M4. |
+| Reading content from the tables instead of the snapshot | Two sources of truth. The snapshot and checksum are what was approved. |
+| Ignoring unknown applicant keys | A typo on an optional variable becomes `null` and changes the score without being seen. |
 
-## Konsekuensi
-- Setiap request mengurai dan mengompilasi snapshot. Biaya itu dihilangkan oleh cache RF-016; belum ada pengukuran, sehingga tidak ada klaim performa.
-- `rf-dev` yang berumur panjang tidak mendapat policy aktif (versi 1 draft kosong), sehingga `evaluate` menjawab 409 di sana sampai database di-reset; stack test dan stack baru mendapatkannya dari `db:seed`.
-- RF-015 menambahkan `decision.*`, `decision_id`, dan idempotency di atas endpoint yang sama; field respons hanya bertambah.
-- RF-020 memindahkan penunjuk di transaksi publish; trigger memastikan hanya versi `ACTIVE` yang dapat ditunjuk.
+## Consequences
+- Every request parses and compiles the snapshot. The RF-016 cache removes that cost. There is no measurement yet, so there is no performance claim.
+- A long-lived `rf-dev` does not get an active policy (version 1 is an empty draft), so `evaluate` answers 409 there until the database is reset. The test stack and a fresh stack get it from `db:seed`.
+- RF-015 adds `decision.*`, `decision_id`, and idempotency on top of the same endpoint. Response fields only grow.
+- RF-020 moves the pointer in the publish transaction. The trigger ensures only an `ACTIVE` version can be pointed to.

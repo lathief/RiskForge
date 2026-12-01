@@ -49,12 +49,12 @@ case "$PROJECT" in
   rf-test-*) ;;
   *) echo "project name must start with rf-test- (it is deleted at the end): $PROJECT" >&2; exit 2 ;;
 esac
-[ -f .env.agent ] || { echo "missing .env.agent; run ./scripts/init-agent-env.sh" >&2; exit 1; }
+[ -f .env.dev ] || { echo "missing .env.dev; run ./scripts/init-dev-env.sh" >&2; exit 1; }
 
 PORT="${BENCH_PORT:-3300}"
 export RISKFORGE_HOST_PORT="$PORT" RATE_LIMIT_ENABLED=false
 if [ "$DEV_LOGGING" = 1 ]; then export LOG_FILES=true LOG_HTTP_BODIES=true; else export LOG_FILES=false LOG_HTTP_BODIES=false; fi
-compose() { docker compose -p "$PROJECT" --env-file .env.agent "$@"; }
+compose() { docker compose -p "$PROJECT" --env-file .env.dev "$@"; }
 OUT="storage/benchmark"
 mkdir -p "$OUT"
 STAMP="$(date +%Y%m%d-%H%M%S)"
@@ -106,7 +106,7 @@ compose exec -T api ./artisan db:seed >/dev/null
   done ) &
 SAMPLER=$!
 
-DEMO_PASSWORD="$(sed -n 's/^DEMO_USER_PASSWORD=//p' .env.agent)"
+DEMO_PASSWORD="$(sed -n 's/^DEMO_USER_PASSWORD=//p' .env.dev)"
 export DEMO_PASSWORD
 {
   echo

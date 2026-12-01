@@ -1,36 +1,36 @@
 # ADR 0018: Policy simulator
 
 - Status: Accepted
-- Tanggal: 2026-11-23
-- Tiket: RF-017 (`SYSTEM_DESIGN.md` bagian 12, 10.12)
+- Date: 2026-11-23
+- Ticket: RF-017 (`SYSTEM_DESIGN.md` section 12, 10.12)
 
-## Konteks
+## Context
 
-Bagian 12 meminta simulator yang memakai **inti evaluasi yang sama** dengan Decision API, bekerja pada draft atau versi tertentu, tidak mengganti binding aktif, tidak membuat decision produksi, dan mengembalikan detail aturan, score breakdown, grade, keputusan akhir, dan reason code. Draft tidak punya snapshot beku atau checksum, jadi jalur Decision API (pointer aktif, cache `(version id, checksum)`, `LoadActiveSnapshot`) tidak dapat dipakai apa adanya. Bagian 5.2 menetapkan modul `simulation` yang bergantung pada `policy`, `dictionary`, dan `ruleengine`.
+Section 12 asks for a simulator that uses the **same evaluation core** as the Decision API, works on a draft or a specific version, does not replace the active binding, does not create a production decision, and returns rule details, score breakdown, grade, final decision, and reason codes. A draft has no frozen snapshot or checksum, so the Decision API path (active pointer, cache `(version id, checksum)`, `LoadActiveSnapshot`) cannot be used as it is. Section 5.2 defines a `simulation` module that depends on `policy`, `dictionary`, and `ruleengine`.
 
-## Keputusan
+## Decision
 
-1. **Satu inti evaluasi.** Pembentukan policy yang dapat dievaluasi (kompilasi isi terhadap dictionary, konversi dictionary, himpunan variabel dikenal, lalu `Evaluate` yang memvalidasi input, membangun fitur, dan menjalankan RAC, scorecard, matrix, presedensi) dipindahkan ke `decision/infrastructure.NewEvaluablePolicy(ref, content, dictionary)`. Resolver Decision API memakainya untuk snapshot beku; simulator memakainya untuk isi draft. Tidak ada evaluator kedua.
-2. **Modul `simulation` tanpa tabel.** `simulation/application.Service` bergantung pada port `Source`; adapter `simulation/infrastructure.PolicySource` membaca versi lewat `PolicyService.LoadForSimulation` (baca saja, tanpa `FOR UPDATE`, tanpa transaksi tulis) dan memanggil `NewEvaluablePolicy`. Modul ini tidak memiliki schema PostgreSQL: tidak ada yang disimpan.
-3. **Tanpa cache.** Isi draft dapat berubah kapan saja dan tidak punya kunci immutable, jadi setiap simulasi mengompilasi isi yang dibacanya. Cache Decision API tidak dibaca dan tidak diisi, sehingga simulasi tidak dapat mengubah perilaku produksi. Biayanya satu kompilasi per request (ratusan mikrodetik untuk policy demo, Bagian 10.11).
-4. **Tanpa idempotency dan tanpa penyimpanan.** Simulasi tidak punya efek samping, sehingga mengulang request aman dan `Idempotency-Key` tidak diperlukan. Respons tidak memuat `decision_id`, `created_at`, atau `application_id`, dan membawa `status: SIMULATED`, `stored: false`.
-5. **Versi apa pun.** Draft, `PENDING_APPROVAL`, `ACTIVE`, dan `ARCHIVED` dapat disimulasikan. Untuk versi beku isi dibaca dari tabel konten (yang dikunci trigger sehingga sama dengan snapshot), bukan dari snapshot, agar satu jalur baca melayani semua status.
-6. **`422 POLICY_NOT_EVALUABLE` untuk versi yang belum dapat dievaluasi.** Kegagalan kompilasi dan kegagalan konfigurasi atau evaluasi saat menjalankan (`ErrPolicyConfiguration`, `ErrEvaluation`) pada versi yang dipilih analis adalah masalah isi yang dapat diperbaiki pemanggil, jadi 422 dengan penyebab di `message`. Pada Decision API kegagalan yang sama adalah 500, karena policy aktif yang rusak adalah kesalahan server. Data pemohon yang tidak valid tetap `422 INPUT_VALIDATION_ERROR`, sama dengan decision.
-7. **Izin `policy:simulate`.** Izin ini sudah ada di matriks peran dan hanya dimiliki `RISK_ANALYST`. Approver dan auditor tidak dapat menyimulasikan (tidak ada di matriks); bila review approval membutuhkannya, matriks diubah di tiket itu.
-8. **Body tidak dicatat.** Body request dan respons berisi data keuangan pemohon, sehingga `logging.BodyWithheld` menahan setiap path `/api/v1/policy-versions/.../simulate`, juga path dengan id kosong yang tidak cocok dengan route, karena body-nya tetap data pemohon.
+1. **One evaluation core.** Building an evaluable policy (compile the content against the dictionary, convert the dictionary, build the set of known variables, then `Evaluate`, which validates input, builds features, and runs RAC, scorecard, matrix, and precedence) moves to `decision/infrastructure.NewEvaluablePolicy(ref, content, dictionary)`. The Decision API resolver uses it for frozen snapshots. The simulator uses it for draft content. There is no second evaluator.
+2. **A `simulation` module without tables.** `simulation/application.Service` depends on the `Source` port. The adapter `simulation/infrastructure.PolicySource` reads the version through `PolicyService.LoadForSimulation` (read only, no `FOR UPDATE`, no write transaction) and calls `NewEvaluablePolicy`. The module has no PostgreSQL schema because nothing is stored.
+3. **No cache.** Draft content can change at any time and has no immutable key, so every simulation compiles the content it reads. The Decision API cache is neither read nor filled, so a simulation cannot change production behavior. The cost is one compilation per request (hundreds of microseconds for the demo policy, Section 10.11).
+4. **No idempotency and no storage.** A simulation has no side effects, so repeating a request is safe and `Idempotency-Key` is not needed. The response contains no `decision_id`, `created_at`, or `application_id`, and carries `status: SIMULATED`, `stored: false`.
+5. **Any version.** Draft, `PENDING_APPROVAL`, `ACTIVE`, and `ARCHIVED` versions can be simulated. For a frozen version the content is read from the content tables (which triggers lock, so they equal the snapshot), not from the snapshot, so one read path serves every status.
+6. **`422 POLICY_NOT_EVALUABLE` for a version that cannot be evaluated yet.** Compilation failures and configuration or evaluation failures at run time (`ErrPolicyConfiguration`, `ErrEvaluation`) on a version chosen by the analyst are content problems the caller can fix, so the response is 422 with the cause in `message`. In the Decision API the same failure is a 500, because a broken active policy is a server error. Invalid applicant data stays `422 INPUT_VALIDATION_ERROR`, the same as for decisions.
+7. **Permission `policy:simulate`.** This permission already exists in the role matrix and only `RISK_ANALYST` has it. Approvers and auditors cannot simulate (they are not in the matrix). If the approval review needs it, the matrix is changed in that ticket.
+8. **Bodies are not logged.** Request and response bodies contain the applicant's financial data, so `logging.BodyWithheld` withholds every path `/api/v1/policy-versions/.../simulate`, including paths with an empty id that match no route, because their body is still applicant data.
 
-## Alternatif yang ditolak
+## Rejected alternatives
 
-| Alternatif | Alasan ditolak |
+| Alternative | Reason rejected |
 |---|---|
-| Menulis evaluasi kedua di modul `simulation` | Bagian 12 meminta inti yang sama; dua salinan pasti menyimpang. |
-| Membekukan snapshot sementara untuk draft lalu memakai cache Decision API | Menulis ke database atau ke cache produksi untuk operasi yang harus tanpa efek samping; kunci tanpa checksum tidak immutable. |
-| Menyimpan simulasi (tabel `simulation.runs`) | Tidak ada konsumennya di M4, dan Bagian 12 melarang memengaruhi metrik produksi. Dapat ditambah bila backtesting (v1.1) membutuhkannya. |
-| Memetakan draft yang belum lengkap ke 500 seperti decision | Draft yang belum lengkap adalah keadaan normal saat menyunting, bukan kesalahan server; 500 juga menyembunyikan penyebab yang dibutuhkan analis. |
-| Memindahkan `resolvedPolicy` ke `policy/domain` | `Evaluate` menghasilkan `decision/application.Outcome`; memindahkannya membuat `policy` bergantung pada `decision`. Fungsi bersama tetap di adapter `decision/infrastructure` yang sudah menjembatani keduanya. |
+| Write a second evaluation in the `simulation` module | Section 12 asks for the same core. Two copies will drift apart. |
+| Freeze a temporary snapshot for the draft, then use the Decision API cache | It writes to the database or to the production cache for an operation that must have no side effects. A key without a checksum is not immutable. |
+| Store simulations (table `simulation.runs`) | Nothing consumes them in M4, and Section 12 forbids affecting production metrics. It can be added if backtesting (v1.1) needs it. |
+| Map an incomplete draft to 500 like decisions | An incomplete draft is a normal state while editing, not a server error. A 500 also hides the cause the analyst needs. |
+| Move `resolvedPolicy` to `policy/domain` | `Evaluate` produces `decision/application.Outcome`. Moving it would make `policy` depend on `decision`. The shared function stays in the `decision/infrastructure` adapter, which already bridges both. |
 
-## Konsekuensi
+## Consequences
 
-- Simulasi dan decision untuk isi dan pemohon yang sama memberi trace yang sama persis (diuji di `tests/feature/simulation_test.go` dan `database/seeders/demo_simulation_test.go`).
-- `simulation/infrastructure` bergantung pada `decision/infrastructure`. Bila inti evaluasi kelak dipindahkan ke paket bersama, kedua adapter berpindah bersamaan.
-- Simulasi tidak muncul di audit sampai RF-022.
+- A simulation and a decision for the same content and applicant give exactly the same trace (tested in `tests/feature/simulation_test.go` and `database/seeders/demo_simulation_test.go`).
+- `simulation/infrastructure` depends on `decision/infrastructure`. If the evaluation core is later moved to a shared package, both adapters move together.
+- Simulations do not appear in the audit log until RF-022.

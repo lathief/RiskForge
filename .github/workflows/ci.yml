@@ -52,7 +52,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: ./scripts/init-agent-env.sh
+      - run: ./scripts/init-dev-env.sh
       - name: Lint OpenAPI 3.1, regenerate Postman from scratch and compare bytes, run the contract tests
         run: ./scripts/contract-check.sh "rf-test-ci-${CI_ID}-contract"
       - name: The committed collection is what the generator writes
@@ -68,7 +68,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: ./scripts/init-agent-env.sh
+      - run: ./scripts/init-dev-env.sh
       - run: ./scripts/migration-check.sh "rf-test-ci-${CI_ID}-mig"
 
   tests:
@@ -79,7 +79,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: ./scripts/init-agent-env.sh
+      - run: ./scripts/init-dev-env.sh
       - run: ./scripts/test.sh "rf-test-ci-${CI_ID}-tests" --repeat 3
       - name: Keep the test output
         if: always()
@@ -98,7 +98,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: ./scripts/init-agent-env.sh
+      - run: ./scripts/init-dev-env.sh
       - run: ./scripts/e2e.sh --project "rf-live-ci-${CI_ID}"
 
   image:

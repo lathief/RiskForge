@@ -10,7 +10,7 @@
 #   1. install: `npm ci` from scripts/postman/package-lock.json into a named volume. This is
 #      the only step with network access; npm verifies every tarball against the lockfile.
 #   2. convert: no network, read-only root filesystem, the spec and tools mounted read-only,
-#      and only api/postman writable. The repository (including .env.agent) is never mounted.
+#      and only api/postman writable. The repository (including .env.dev) is never mounted.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

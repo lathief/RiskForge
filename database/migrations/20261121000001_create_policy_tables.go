@@ -123,7 +123,7 @@ func (r *M20261121000001CreatePolicyTables) Up() error {
 }
 
 // Down Reverse the migrations. Plain DROP (no CASCADE) keeps rollback explicit. Rolling back
-// deletes all policy data (see AGENT_RUNBOOK.md).
+// deletes all policy data (see docs/DEVELOPMENT.md).
 func (r *M20261121000001CreatePolicyTables) Down() error {
 	for _, stmt := range []string{
 		`DROP TABLE IF EXISTS policy.policy_versions`,

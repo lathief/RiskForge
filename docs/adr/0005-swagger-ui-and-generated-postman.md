@@ -1,31 +1,31 @@
-# ADR 0005: Swagger UI lokal dan Postman Collection hasil generate
+# ADR 0005: Local Swagger UI and generated Postman Collection
 
 - Status: Accepted
-- Tanggal: 2026-11-17
-- Tiket: DX-001 (`SYSTEM_DESIGN.md` 5.6)
+- Date: 2026-11-17
+- Ticket: DX-001 (`SYSTEM_DESIGN.md` 5.6)
 
-## Konteks
+## Context
 
-Dokumentasi HTTP API harus selalu sinkron dengan implementasi. `api/openapi/openapi.yaml` (OpenAPI 3.1) adalah sumber tunggal. Swagger UI dan Postman Collection harus diturunkan darinya, bukan ditulis ulang, dan tidak boleh menambah service atau membuka akses baru di production.
+The HTTP API documentation must always match the implementation. `api/openapi/openapi.yaml` (OpenAPI 3.1) is the single source. Swagger UI and the Postman Collection must be derived from it, not rewritten, and must not add services or open new access in production.
 
-## Keputusan
+## Decision
 
-1. **Swagger UI di aplikasi yang sama.** `GET /swagger`, `GET /swagger/assets/{file}`, dan `GET /openapi.yaml` didaftarkan oleh Goravel/Fiber hanya jika `DOCS_ENABLED=true`. Startup menolak `DOCS_ENABLED=true` bila `APP_ENV` bukan `local` atau `testing`. Compose dev/agent mengaktifkannya; image release tidak membawa `public/swagger` maupun `api/` (`.dockerignore`).
-2. **Aset lokal dan dipin.** `swagger-ui-dist` 5.35.0 (versi 5.x terbaru saat dipin; mendukung OpenAPI 3.1) di-vendor ke `public/swagger/vendor` oleh `scripts/update-swagger-ui.sh`, yang **membandingkan** sha512 tarball dengan nilai tercatat (`sha512-U06rpMtW9V3XPGOBeamTUSr0Z09jMX4IJuANpE/EZbAhw0G8CgwrzU4YmXkn/h0wCDNsXdGarTNNHC3sU8yVUQ==`) dan berhenti bila berbeda. Hanya `public/swagger` yang di-mount. Tidak ada CDN, sehingga berjalan offline di Docker.
-3. **Hardening halaman docs.** CSP `script-src 'self'` (inisialisasi di `swagger-initializer.js`, tanpa inline script), `frame-ancestors 'none'`, `nosniff`, `no-referrer`. Swagger UI tidak menerima `?url=` (`queryConfigEnabled: false`) dan tidak menyimpan token (`persistAuthorization: false`). Hanya tiga file aset yang ada di whitelist; path request tidak pernah dipakai sebagai path file.
-4. **Postman dari generator tunggal, rantai pasok dikunci.** `scripts/generate-postman.sh` memasang `openapi-to-postmanv2` 6.3.3, `js-yaml` 4.1.0, dan `newman` 6.2.3 dengan `npm ci` dari `scripts/postman/package-lock.json` ke volume Docker (satu-satunya langkah dengan jaringan), memakai image `node:22-alpine` yang dipin dengan digest. Konversi berjalan di container kedua dengan `--network none`, root filesystem read-only, spec dan tool read-only, dan hanya `api/postman` yang bisa ditulis; repository (termasuk `.env.agent`) tidak pernah di-mount. Lalu `scripts/postman/normalize.js` membuat output deterministik: id acak dihapus, `{{baseUrl}}`, `{{accessToken}}`, `{{productCode}}`, `{{variableCode}}`, auth eksplisit per request (`noauth` untuk `security: []`, selain itu bearer), parameter query opsional nonaktif. `--check` meregenerasi dan gagal bila berbeda dari file yang di-commit.
-5. **Gate parity di Go test.** `tests/feature/api_contract_test.go` membandingkan route Goravel yang terdaftar, operasi OpenAPI, dan request Postman sebagai himpunan `(METHOD, path)`, memeriksa `operationId` unik, auth sesuai `security`, format v2.1, dan jumlah operasi (8 pada baseline M1). `tests/feature/api_behaviour_test.go` menambah nama parameter spec vs koleksi, validitas `x-required-permission`, dan bukti **dari kode yang berjalan**: operasi ber-`security` menolak anonim, dan setiap role demo mendapat 403 tepat bila matriks permission tidak memberinya akses. Route tooling docs dan route `/test/*` dikecualikan secara eksplisit.
-6. **Smoke import.** `scripts/smoke-postman.sh` menjalankan koleksi dengan Newman di network Compose (`http://api:3000`) memakai token read-only `demo_auditor` (analyst boleh menulis dictionary sejak RF-005): baca 200, tulis 403, login contoh 401 (password placeholder), tanpa mengubah data.
+1. **Swagger UI in the same application.** `GET /swagger`, `GET /swagger/assets/{file}`, and `GET /openapi.yaml` are registered by Goravel/Fiber only if `DOCS_ENABLED=true`. Startup rejects `DOCS_ENABLED=true` when `APP_ENV` is not `local` or `testing`. The dev/agent Compose files enable it. The release image carries neither `public/swagger` nor `api/` (`.dockerignore`).
+2. **Local, pinned assets.** `swagger-ui-dist` 5.35.0 (the latest 5.x when pinned, supports OpenAPI 3.1) is vendored into `public/swagger/vendor` by `scripts/update-swagger-ui.sh`. The script **compares** the sha512 of the tarball with the recorded value (`sha512-U06rpMtW9V3XPGOBeamTUSr0Z09jMX4IJuANpE/EZbAhw0G8CgwrzU4YmXkn/h0wCDNsXdGarTNNHC3sU8yVUQ==`) and stops if it differs. Only `public/swagger` is mounted. There is no CDN, so it works offline in Docker.
+3. **Hardening of the docs page.** CSP `script-src 'self'` (initialization in `swagger-initializer.js`, no inline script), `frame-ancestors 'none'`, `nosniff`, `no-referrer`. Swagger UI does not accept `?url=` (`queryConfigEnabled: false`) and does not store tokens (`persistAuthorization: false`). Only three asset files are on the whitelist. The request path is never used as a file path.
+4. **Postman from a single generator, locked supply chain.** `scripts/generate-postman.sh` installs `openapi-to-postmanv2` 6.3.3, `js-yaml` 4.1.0, and `newman` 6.2.3 with `npm ci` from `scripts/postman/package-lock.json` into a Docker volume (the only step with network access), using the `node:22-alpine` image pinned by digest. The conversion runs in a second container with `--network none`, a read-only root filesystem, a read-only spec and tools, and only `api/postman` writable. The repository (including `.env.dev`) is never mounted. Then `scripts/postman/normalize.js` makes the output deterministic: random ids are removed, and it sets `{{baseUrl}}`, `{{accessToken}}`, `{{productCode}}`, `{{variableCode}}`, explicit auth per request (`noauth` for `security: []`, bearer otherwise), and optional query parameters disabled. `--check` regenerates and fails if the result differs from the committed file.
+5. **Parity gate in Go tests.** `tests/feature/api_contract_test.go` compares the registered Goravel routes, the OpenAPI operations, and the Postman requests as sets of `(METHOD, path)`. It checks unique `operationId`, auth matching `security`, v2.1 format, and the number of operations (8 at the M1 baseline). `tests/feature/api_behaviour_test.go` adds spec vs collection parameter names, validity of `x-required-permission`, and evidence **from the running code**: operations with `security` reject anonymous callers, and every demo role gets 403 exactly when the permission matrix does not grant it access. The docs tooling routes and `/test/*` routes are excluded explicitly.
+6. **Import smoke test.** `scripts/smoke-postman.sh` runs the collection with Newman in the Compose network (`http://api:3000`) using the read-only token of `demo_auditor` (the analyst may write the dictionary since RF-005): read 200, write 403, sample login 401 (placeholder password), without changing data.
 
-## Alternatif
+## Alternatives
 
-- **Service Swagger terpisah (`swaggerapi/swagger-ui`):** menambah container, dilarang oleh 5.6.
-- **Aset dari CDN:** tidak berjalan offline dan membuka dependensi pihak ketiga saat runtime.
-- **Collection ditulis manual:** pasti drift dari spec.
+- **Separate Swagger service (`swaggerapi/swagger-ui`):** adds a container, which 5.6 forbids.
+- **Assets from a CDN:** does not work offline and opens a third-party dependency at runtime.
+- **Hand-written collection:** it will drift from the spec.
 
-## Konsekuensi
+## Consequences
 
-- Setiap perubahan endpoint wajib: perbarui spec, `redocly lint`, `./scripts/generate-postman.sh`, commit hasilnya, dan jalankan test. Parity test gagal bila salah satunya terlewat.
-- Contoh di spec harus deterministik. Schema tanpa `example` membuat konverter mengarang nilai acak, sehingga `--check` gagal.
-- Menaikkan versi Swagger UI atau konverter berarti menjalankan ulang skrip terkait, meninjau diff, dan memperbarui ADR ini. Untuk konverter: ubah `scripts/postman/package.json`, regenerasi lockfile, lalu `--check`. Untuk Swagger UI: set `SWAGGER_UI_VERSION` dan `SWAGGER_UI_INTEGRITY` (dari `npm view swagger-ui-dist@<v> dist.integrity`).
-- Parity test tidak membandingkan schema request/response body dengan kode; kesesuaian body dijaga oleh test HTTP per endpoint dan review.
+- Every endpoint change must: update the spec, run `redocly lint`, run `./scripts/generate-postman.sh`, commit the result, and run the tests. The parity test fails if any of these is missed.
+- Examples in the spec must be deterministic. A schema without `example` makes the converter invent random values, so `--check` fails.
+- Raising the version of Swagger UI or the converter means rerunning the related script, reviewing the diff, and updating this ADR. For the converter: change `scripts/postman/package.json`, regenerate the lockfile, then `--check`. For Swagger UI: set `SWAGGER_UI_VERSION` and `SWAGGER_UI_INTEGRITY` (from `npm view swagger-ui-dist@<v> dist.integrity`).
+- The parity test does not compare the request/response body schemas with the code. Body correctness is covered by HTTP tests per endpoint and by review.

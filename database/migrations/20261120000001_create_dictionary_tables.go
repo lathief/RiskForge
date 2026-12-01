@@ -98,7 +98,7 @@ func (r *M20261120000001CreateDictionaryTables) Up() error {
 }
 
 // Down Reverse the migrations. Plain DROP (no CASCADE) keeps rollback explicit. Rolling back
-// deletes the dictionary data (see AGENT_RUNBOOK.md).
+// deletes the dictionary data (see docs/DEVELOPMENT.md).
 func (r *M20261120000001CreateDictionaryTables) Down() error {
 	for _, stmt := range []string{
 		`DROP TABLE IF EXISTS dictionary.variable_versions`,

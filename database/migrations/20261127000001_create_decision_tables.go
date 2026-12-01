@@ -119,7 +119,7 @@ func (r *M20261127000001CreateDecisionTables) Up() error {
 	return nil
 }
 
-// Down Reverse the migrations. Rolling back deletes every stored decision (see AGENT_RUNBOOK.md).
+// Down Reverse the migrations. Rolling back deletes every stored decision (see docs/DEVELOPMENT.md).
 func (r *M20261127000001CreateDecisionTables) Down() error {
 	for _, stmt := range []string{
 		`DROP TABLE IF EXISTS decision.rule_traces`,

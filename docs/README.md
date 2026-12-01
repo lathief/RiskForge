@@ -30,7 +30,7 @@
 
 Planned guides, written when the code they describe exists: `SECURITY.md` (threat model and controls), `DATABASE.md` (schemas, locking, migrations), `OBSERVABILITY.md` (logs, request ID, metrics), `TRADEOFFS.md` (technology choices and limits), and `../CONTRIBUTING.md` (pull request standards).
 
-Other references: [`../AGENT_RUNBOOK.md`](../AGENT_RUNBOOK.md) (exact commands and conventions for developers and AI agents), [`../api/openapi/openapi.yaml`](../api/openapi/openapi.yaml) (API contract), Swagger UI at `/swagger` when `rf-dev` runs.
+Other references: [`DEVELOPMENT.md`](DEVELOPMENT.md) (development guide: exact commands and conventions for developers and AI coding assistants, formerly `AGENT_RUNBOOK.md` at the root), [`../api/openapi/openapi.yaml`](../api/openapi/openapi.yaml) (API contract), Swagger UI at `/swagger` when `rf-dev` runs.
 
 ## Repository layout
 
@@ -53,9 +53,9 @@ What each folder contains. Folders marked *scaffold* come from the Goravel v1.18
 | `api/openapi/` | `openapi.yaml`, the single source of truth for the HTTP contract (OpenAPI 3.1). |
 | `api/postman/` | Postman collection **generated** from the contract, plus a non-secret environment template. Never edited by hand. |
 | `public/swagger/` | Swagger UI page and its pinned, vendored assets (`vendor/`). Served only in local/testing. |
-| `scripts/` | Developer tooling run through throwaway containers: `init-agent-env.sh` (local secrets), `generate-postman.sh` (collection generator), `smoke-postman.sh` (runs the collection), `update-swagger-ui.sh` (vendor Swagger UI), `e2e.sh` (end-to-end check of the whole API), `demo.sh` and `demo/` (walkthrough), `test.sh` (all tests in one disposable project), `benchmark.sh`, `stress.sh`, and `bench/` (performance baseline and stress test), `security-check.sh` and `security/` (black-box security checks), `ci.sh` and its gates (`docs-check.sh` with `check-docs.js`, `contract-check.sh`, `migration-check.sh`, `image-check.sh`, `vuln-check.sh`), `coverage.sh`. `postman/` holds the pinned tool versions (`package.json`, `package-lock.json`) and the generator's helper scripts. See [SCRIPTS.md](SCRIPTS.md). |
+| `scripts/` | Developer tooling run through throwaway containers: `init-dev-env.sh` (local secrets), `generate-postman.sh` (collection generator), `smoke-postman.sh` (runs the collection), `update-swagger-ui.sh` (vendor Swagger UI), `e2e.sh` (end-to-end check of the whole API), `demo.sh` and `demo/` (walkthrough), `test.sh` (all tests in one disposable project), `benchmark.sh`, `stress.sh`, and `bench/` (performance baseline and stress test), `security-check.sh` and `security/` (black-box security checks), `ci.sh` and its gates (`docs-check.sh` with `check-docs.js`, `contract-check.sh`, `migration-check.sh`, `image-check.sh`, `vuln-check.sh`), `coverage.sh`. `postman/` holds the pinned tool versions (`package.json`, `package-lock.json`) and the generator's helper scripts. See [SCRIPTS.md](SCRIPTS.md). |
 | `tests/` | Framework-level tests. `test_case.go` boots the app once, `routes.go` registers test-only probe routes, `feature/` holds HTTP and PostgreSQL integration suites. Unit tests live next to the code they test (`*_test.go`). |
 | `docs/` | These guides and `adr/` (Architecture Decision Records). |
 | `storage/` | Runtime output, git-ignored: `storage/logs/{activity,error,lifetime,query}.log` and framework logs. |
 | `compose.yaml`, `Dockerfile` | Isolated dev/test runtime (`api` + `db`) and the release image. |
-| `.env.example`, `.env.agent.example` | Documented, secret-free configuration templates. Real values live in git-ignored `.env` / `.env.agent`. |
+| `.env.example`, `.env.dev.example` | Documented, secret-free configuration templates. Real values live in git-ignored `.env` / `.env.dev`. |

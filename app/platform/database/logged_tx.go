@@ -14,7 +14,7 @@ import (
 //
 // Only the raw SQL methods are timed. Table() returns Goravel's query builder unwrapped;
 // repositories in this project use raw parameterized SQL, so this is documented rather than
-// silently assumed (see AGENT_RUNBOOK.md).
+// silently assumed (see docs/DEVELOPMENT.md).
 type loggedTx struct {
 	inner  db.Tx
 	ctx    context.Context

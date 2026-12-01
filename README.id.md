@@ -48,10 +48,10 @@ Ditulis di sini supaya tidak perlu ditemukan sendiri. Masing-masing adalah satu 
 Prasyarat: Docker Engine dengan Compose v2, dan Bash (Git Bash di Windows).
 
 ```sh
-./scripts/init-agent-env.sh                                   # secret lokal acak di .env.agent
-docker compose -p rf-dev --env-file .env.agent up -d          # API di 127.0.0.1:3000 + PostgreSQL
-docker compose -p rf-dev --env-file .env.agent exec -T api ./artisan migrate
-docker compose -p rf-dev --env-file .env.agent exec -T api ./artisan db:seed
+./scripts/init-dev-env.sh                                   # secret lokal acak di .env.dev
+docker compose -p rf-dev --env-file .env.dev up -d          # API di 127.0.0.1:3000 + PostgreSQL
+docker compose -p rf-dev --env-file .env.dev exec -T api ./artisan migrate
+docker compose -p rf-dev --env-file .env.dev exec -T api ./artisan db:seed
 curl http://127.0.0.1:3000/health/ready                       # start pertama mengompilasi aplikasi: ulangi satu atau dua menit bila ditolak
 ```
 
@@ -100,7 +100,7 @@ Setiap route kecuali `/health/*` dapat menjawab `503 SERVICE_BUSY` dengan `Retry
 
 ## Dokumentasi
 
-Panduan di folder `docs/` ditulis dalam bahasa Inggris. Desain, ADR, dan runbook ditulis dalam bahasa Indonesia.
+Seluruh dokumentasi ditulis dalam bahasa Inggris. Desain, ADR, dan panduan pengembangan awalnya ditulis dalam bahasa Indonesia dan diterjemahkan di DOC-002; hanya `README.id.md` yang tetap berbahasa Indonesia.
 
 | Panduan | Isi |
 |---|---|
@@ -116,11 +116,11 @@ Panduan di folder `docs/` ditulis dalam bahasa Inggris. Desain, ADR, dan runbook
 | [BACKLOG.md](docs/BACKLOG.md), [VERIFICATION.md](docs/VERIFICATION.md) | Temuan yang belum dikerjakan, dan bukti yang dicatat untuk setiap tiket. |
 | [docs/README.md](docs/README.md) | Indeks dokumentasi dan isi setiap folder. |
 | [docs/adr/](docs/adr/), [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md) | Architecture Decision Record dan spesifikasi desain lengkap. |
-| [AGENT_RUNBOOK.md](AGENT_RUNBOOK.md) | Perintah dan konvensi persis untuk pengembang dan AI coding assistant. |
+| [DEVELOPMENT.md](docs/DEVELOPMENT.md) | Perintah dan konvensi persis untuk pengembang dan AI coding assistant. |
 
 ## Cara proyek ini dibuat
 
-Proyek ini dikembangkan dengan bantuan AI coding assistant, di bawah aturan `SYSTEM_DESIGN.md` bagian 0: satu tiket pada satu waktu, masing-masing dengan acceptance criteria, tes, ADR bila ada keputusan, review, dan perintah yang dijalankan dicatat di [VERIFICATION.md](docs/VERIFICATION.md). Karena itu repositori ini punya `AGENT_RUNBOOK.md` dan file `.env.agent`.
+Proyek ini dikembangkan dengan bantuan AI coding assistant, di bawah aturan `SYSTEM_DESIGN.md` bagian 0: satu tiket pada satu waktu, masing-masing dengan acceptance criteria, tes, ADR bila ada keputusan, review, dan perintah yang dijalankan dicatat di [VERIFICATION.md](docs/VERIFICATION.md). Rujukan perintah yang dipakai untuk pekerjaan itu, oleh orang maupun assistant, ada di [DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## Roadmap
 
