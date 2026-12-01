@@ -103,7 +103,7 @@ func (s *IdentityTestSuite) TestPasswordsAreStoredHashed() {
 		s.NotContains(h, demoPassword)
 		s.True(strings.HasPrefix(h, "$2"), "expected a bcrypt hash")
 		// Guards the test configuration itself: cost 12 makes this suite time out under -race.
-		s.True(strings.HasPrefix(h, "$2a$04$"), "run tests with HASH_BCRYPT_ROUNDS=%d (see AGENT_RUNBOOK.md); got %s", tests.TestBcryptRounds, h[:7])
+		s.True(strings.HasPrefix(h, "$2a$04$"), "run tests with HASH_BCRYPT_ROUNDS=%d (see docs/DEVELOPMENT.md); got %s", tests.TestBcryptRounds, h[:7])
 	}
 }
 

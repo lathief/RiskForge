@@ -47,14 +47,14 @@ case "$PROJECT" in
   rf-test-*) ;;
   *) echo "project name must start with rf-test- (it is deleted at the end): $PROJECT" >&2; exit 2 ;;
 esac
-[ -f .env.agent ] || { echo "missing .env.agent; run ./scripts/init-agent-env.sh" >&2; exit 1; }
+[ -f .env.dev ] || { echo "missing .env.dev; run ./scripts/init-dev-env.sh" >&2; exit 1; }
 PORT="${STRESS_PORT:-3400}"
 export RISKFORGE_HOST_PORT="$PORT" LOG_FILES=false LOG_HTTP_BODIES=false RATE_LIMIT_ENABLED=false
-compose() { docker compose -p "$PROJECT" --env-file .env.agent "$@"; }
+compose() { docker compose -p "$PROJECT" --env-file .env.dev "$@"; }
 OUT="storage/stress"; mkdir -p "$OUT"
 RESULT="$OUT/$(date +%Y%m%d-%H%M%S).md"
 RUN_ID="$(( $(date +%s) % 1000000 ))"
-DEMO_PASSWORD="$(sed -n 's/^DEMO_USER_PASSWORD=//p' .env.agent)"
+DEMO_PASSWORD="$(sed -n 's/^DEMO_USER_PASSWORD=//p' .env.dev)"
 export DEMO_PASSWORD RUN_ID
 FAILS=0
 cleanup() { if [ "$KEEP" = 0 ]; then compose down -v --remove-orphans >/dev/null 2>&1 || true; fi; }

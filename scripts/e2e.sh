@@ -34,8 +34,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-[ -f .env.agent ] || { echo "missing .env.agent; run ./scripts/init-agent-env.sh" >&2; exit 1; }
-compose() { docker compose -p "$PROJECT" --env-file .env.agent "$@"; }
+[ -f .env.dev ] || { echo "missing .env.dev; run ./scripts/init-dev-env.sh" >&2; exit 1; }
+compose() { docker compose -p "$PROJECT" --env-file .env.dev "$@"; }
 TMP="$(mktemp -d)"
 cleanup() {
   rm -rf "$TMP"
@@ -64,7 +64,7 @@ fi
 
 B="${API:-http://127.0.0.1:3000}/api/v1"
 ROOT="${API:-http://127.0.0.1:3000}"
-PW="$(sed -n 's/^DEMO_USER_PASSWORD=//p' .env.agent)"
+PW="$(sed -n 's/^DEMO_USER_PASSWORD=//p' .env.dev)"
 pass=0
 section=""
 

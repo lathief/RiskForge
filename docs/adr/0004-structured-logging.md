@@ -1,40 +1,40 @@
-# ADR 0004: Structured logging per tipe dan per modul
+# ADR 0004: Structured logging per type and per module
 
 - Status: Accepted
-- Tanggal: 2026-11-17
-- Tiket: LOG-001
+- Date: 2026-11-17
+- Ticket: LOG-001
 
-## Konteks
+## Context
 
-Tim membutuhkan log yang bisa dibaca mesin dan dikorelasikan, mengikuti format log gateway yang sudah dipakai (`app_name`, `clientapp`, `path_alias`, `requestID`, `requestFrom`, `requestUser`, `deviceID`, `requestTags`, `requestBody`, `responseBody`, `responseTime`, `httpCode`, `memoryUsage`, `requestAt`), dipisah menjadi empat file: aktivitas HTTP, error, siklus hidup proses, dan query database. `SYSTEM_DESIGN.md` 15.1 dan 15.3 mewajibkan log tanpa credential dan PII.
+The team needs logs that machines can read and correlate. They follow the log format of the existing gateway (`app_name`, `clientapp`, `path_alias`, `requestID`, `requestFrom`, `requestUser`, `deviceID`, `requestTags`, `requestBody`, `responseBody`, `responseTime`, `httpCode`, `memoryUsage`, `requestAt`), split into four files: HTTP activity, errors, process lifecycle, and database queries. `SYSTEM_DESIGN.md` 15.1 and 15.3 require logs without credentials and PII.
 
-## Keputusan
+## Decision
 
-1. **Empat file JSON-lines** di `storage/logs`: `activity.log`, `error.log`, `lifetime.log`, `query.log`. Ditulis oleh `app/platform/logging` (standard library saja). Log framework Goravel (`goravel-*.log`) tetap ada untuk pesan framework.
-2. **Korelasi:** setiap entri memuat `type`, `module`, dan `requestID`. `module` diisi oleh middleware `Module` per grup route (`identity`, `catalog`, `docs`; `platform` untuk health, 404, startup) dan oleh `database.Manager.WithModule(...)` per repository.
-3. **Redaksi wajib, bukan opsional.** Body request/response dicatat setelah key sensitif (`password`, `*token*` kecuali `token_type`, `secret`, `api_key`, `authorization`, `cookie`, `credential`, `pin`, `otp`, dll.) diganti `[REDACTED]` di kedalaman mana pun. Header `Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key` juga disensor. Body yang bukan JSON valid atau lebih dari `LOG_MAX_BODY_BYTES` hanya dicatat ukurannya, karena tidak bisa disensor dengan andal.
-4. **Penyesuaian dari template gateway:**
-   - `clientip` berisi IP klien, bukan `${referer}`; referer dicatat di field `referer`.
-   - `httpCode` berisi status sebenarnya, bukan konstanta `200`.
-   - `responseTime` dalam milidetik (angka), `memoryUsage` adalah byte heap hidup dari `runtime/metrics` (tanpa stop-the-world).
-   - `requestUser` adalah header dari klien dan tidak tepercaya; `userID` ditambahkan dari token yang sudah diverifikasi.
-   - `requestHeaders` dan `responseHeaders` ditambahkan sesuai permintaan.
-5. **query.log** mencatat SQL (spasi dipadatkan, maks 2000 karakter), jumlah argumen, jumlah baris, durasi, `slow` (≥ `LOG_SLOW_QUERY_MS`), dan hasil transaksi (`COMMIT`/`ROLLBACK` beserta durasi total). **Nilai argumen tidak pernah dicatat** karena bisa berisi hash password atau data pribadi.
-6. **lifetime.log:** `starting`, `signal_received`, `stopped`, `startup_failed`, `crashed`. Agar `stopped` tercatat, `compose.yaml` menjalankan binary hasil build dengan `exec`, karena `go run` tidak meneruskan SIGTERM.
-7. **error.log:** panic (dengan stack trace, tanpa header/body request) dan error/warning yang ditangani controller atau middleware.
+1. **Four JSON-lines files** in `storage/logs`: `activity.log`, `error.log`, `lifetime.log`, `query.log`. They are written by `app/platform/logging` (standard library only). The Goravel framework log (`goravel-*.log`) stays for framework messages.
+2. **Correlation:** every entry contains `type`, `module`, and `requestID`. `module` is set by the `Module` middleware per route group (`identity`, `catalog`, `docs`; `platform` for health, 404, startup) and by `database.Manager.WithModule(...)` per repository.
+3. **Redaction is mandatory, not optional.** Request/response bodies are logged after sensitive keys (`password`, `*token*` except `token_type`, `secret`, `api_key`, `authorization`, `cookie`, `credential`, `pin`, `otp`, etc.) are replaced with `[REDACTED]` at any depth. The headers `Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key` are also masked. A body that is not valid JSON or is larger than `LOG_MAX_BODY_BYTES` is logged by size only, because it cannot be masked reliably.
+4. **Adjustments to the gateway template:**
+   - `clientip` contains the client IP, not `${referer}`. The referer is logged in the `referer` field.
+   - `httpCode` contains the actual status, not the constant `200`.
+   - `responseTime` is in milliseconds (a number). `memoryUsage` is the live heap in bytes from `runtime/metrics` (no stop-the-world).
+   - `requestUser` is a header from the client and is not trusted. `userID` is added from the verified token.
+   - `requestHeaders` and `responseHeaders` are added as requested.
+5. **query.log** records SQL (whitespace collapsed, at most 2000 characters), argument count, row count, duration, `slow` (≥ `LOG_SLOW_QUERY_MS`), and the transaction result (`COMMIT`/`ROLLBACK` with total duration). **Argument values are never logged**, because they may contain password hashes or personal data.
+6. **lifetime.log:** `starting`, `signal_received`, `stopped`, `startup_failed`, `crashed`. So that `stopped` gets logged, `compose.yaml` runs the built binary with `exec`, because `go run` does not forward SIGTERM.
+7. **error.log:** panics (with stack trace, without request headers/body) and errors/warnings handled by controllers or middleware.
 
-## Alternatif
+## Alternatives
 
-- **Channel Goravel (`facades.Log()`) per file:** format barisnya teks dengan prefiks, bukan JSON murni, dan tidak memberi kontrol nama field.
-- **`log/slog`:** menambahkan `time`/`level`/`msg` dengan nama tetap; struct dengan tag JSON memberi urutan dan nama field persis seperti template.
-- **Middleware logger Fiber dengan template string:** template menyisipkan body mentah (`${body}`, `${resBody}`) tanpa redaksi dan bergantung langsung pada Fiber, yang dilarang di luar driver.
+- **Goravel channels (`facades.Log()`) per file:** the line format is text with a prefix, not pure JSON, and gives no control over field names.
+- **`log/slog`:** adds `time`/`level`/`msg` with fixed names. A struct with JSON tags gives the exact field order and names of the template.
+- **Fiber logger middleware with a template string:** the template inserts raw bodies (`${body}`, `${resBody}`) without redaction and depends directly on Fiber, which is forbidden outside the driver.
 
-## Konsekuensi
+## Consequences
 
-- Belum ada rotasi file. Karena itu image release tidak menulis keempat file terstruktur (`LOG_FILES=false`) dan hanya mencetak entri terstruktur ke stdout (`LOG_PRINT=true`), sehingga rotasi ditangani runtime container. Keempat file itu hanya ada di dev/test. Log framework Goravel (`goravel-YYYY-MM-DD.log`, harian) tetap ditulis ke `storage/logs` di image release. Rotasi/pengiriman log ke sistem terpusat masuk RF-023.
-- Query lewat query builder `Table()` belum dicatat; repository proyek ini memakai SQL mentah.
-- `413` ditolak fasthttp sebelum middleware berjalan, sehingga tidak tercatat di `activity.log`. `408` **tercatat**: middleware timeout driver berada di luar `ActivityLog`, handler tetap berjalan sampai selesai, dan `ActivityLog` mencatat `408` (bukan status handler) begitu deadline lewat. Panic setelah deadline tidak lagi diteruskan driver ke `Recover`, jadi `ActivityLog` sendiri yang menulisnya ke `error.log`. (Koreksi review kedua; versi awal ADR ini keliru menyatakan 408 tidak tercatat.)
-- Middleware timeout Fiber v3 menjalankan handler di goroutine sendiri, menulis 408 ke context request tepat saat deadline, lalu meninggalkan context itu sementara handler mungkin masih berjalan; akses apa pun ke request/response setelahnya bertabrakan dengan driver. Karena itu `ActivityLog` menyalin semua data request **sebelum** handler berjalan dan tidak menyentuh request/response lagi setelah deadline. Handler yang tetap menulis respons setelah deadline memicu data race di dalam driver (ditemukan oleh `-race`); aturannya: handler wajib menghormati `ctx.Context()` (query database sudah memakainya) dan tidak menulis respons setelah context selesai.
-- Image release memakai `LOG_HTTP_BODIES=false`: redaksi berbasis nama key tidak mengenali PII seperti NIK atau alamat, jadi body hanya dicatat di dev/test dengan data sintetis.
-- **Amandemen (review M3):** body route `/api/v1/decisions...` tidak pernah dicatat, juga di dev/test dengan `LOG_HTTP_BODIES=true`. Route itu membawa data keuangan pemohon yang namanya dapat dikonfigurasi lewat data dictionary, sehingga sensor berbasis nama key tidak dapat mengenalinya. Diganti `{"_omitted":"sensitive_route"}` lewat `logging.BodyWithheld` (deny list `withheldBodyPrefixes`); metadata request tetap dicatat. Route berikutnya yang menerima data pemohon harus ditambahkan ke daftar itu (`docs/BACKLOG.md` SEC-04).
-- `pin`, `otp`, `auth`, `pass`, `pwd`, `nik`, `pan` dicocokkan persis (bukan substring) agar `shipping`, `author`, `passenger`, atau `company` tidak ikut disensor; data kartu (`cvv`, `card_number`, ...) dicocokkan sebagai substring. URL yang dicatat (`Referer`) dibuang query string, fragment, dan `user:password@`-nya. Redaksi tetap berbasis nama key: field sensitif dengan nama lain harus ditambahkan ke `redact.go`.
+- There is no file rotation yet. Because of that, the release image does not write the four structured files (`LOG_FILES=false`) and only prints structured entries to stdout (`LOG_PRINT=true`), so rotation is handled by the container runtime. The four files exist only in dev/test. The Goravel framework log (`goravel-YYYY-MM-DD.log`, daily) is still written to `storage/logs` in the release image. Log rotation/shipping to a central system is part of RF-023.
+- Queries through the `Table()` query builder are not logged yet. The repositories of this project use raw SQL.
+- `413` is rejected by fasthttp before middleware runs, so it is not logged in `activity.log`. `408` **is logged**: the driver timeout middleware sits outside `ActivityLog`, the handler keeps running until it finishes, and `ActivityLog` logs `408` (not the handler status) once the deadline passes. A panic after the deadline is no longer passed by the driver to `Recover`, so `ActivityLog` itself writes it to `error.log`. (Correction from the second review. The first version of this ADR wrongly stated that 408 is not logged.)
+- The Fiber v3 timeout middleware runs the handler in its own goroutine, writes 408 to the request context exactly at the deadline, then abandons that context while the handler may still be running. Any access to the request/response after that collides with the driver. Because of this, `ActivityLog` copies all request data **before** the handler runs and does not touch the request/response again after the deadline. A handler that still writes a response after the deadline causes a data race inside the driver (found by `-race`). The rule: handlers must respect `ctx.Context()` (database queries already do) and must not write a response after the context is done.
+- The release image uses `LOG_HTTP_BODIES=false`: key-name-based redaction does not recognize PII such as NIK or addresses, so bodies are logged only in dev/test with synthetic data.
+- **Amendment (review M3):** bodies of routes under `/api/v1/decisions...` are never logged, also in dev/test with `LOG_HTTP_BODIES=true`. These routes carry the applicant's financial data, whose field names can be configured through the data dictionary, so key-name-based masking cannot recognize them. The body is replaced with `{"_omitted":"sensitive_route"}` through `logging.BodyWithheld` (deny list `withheldBodyPrefixes`). Request metadata is still logged. Any future route that accepts applicant data must be added to that list (`docs/BACKLOG.md` SEC-04).
+- `pin`, `otp`, `auth`, `pass`, `pwd`, `nik`, `pan` are matched exactly (not as substrings) so that `shipping`, `author`, `passenger`, or `company` are not masked as well. Card data (`cvv`, `card_number`, ...) is matched as a substring. Logged URLs (`Referer`) have their query string, fragment, and `user:password@` removed. Redaction stays based on key names: sensitive fields with other names must be added to `redact.go`.

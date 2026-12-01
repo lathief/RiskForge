@@ -11,7 +11,7 @@
 - [ ] Unit and integration tests, including the negative cases; errors are never turned into `REJECT`.
 - [ ] Authorization, sensitive data, and audit were considered; nothing sensitive in logs, metrics, or audit events.
 - [ ] `./scripts/ci.sh` passes locally, or the failing gate is explained below.
-- [ ] README, `docs/`, `AGENT_RUNBOOK.md`, and the ADR are updated, and `scripts/docs-check.sh` passes.
+- [ ] README, `docs/`, `docs/DEVELOPMENT.md`, and the ADR are updated, and `scripts/docs-check.sh` passes.
 - [ ] No component outside the scope of the ticket without an ADR.
 
 ## Evidence

@@ -30,8 +30,8 @@ for arg in "$@"; do
     *) echo "unknown argument (a project name must start with rf-test-): $arg" >&2; exit 2 ;;
   esac
 done
-[ -f .env.agent ] || { echo "missing .env.agent; run ./scripts/init-agent-env.sh" >&2; exit 1; }
-compose() { docker compose -p "$PROJECT" --env-file .env.agent "$@"; }
+[ -f .env.dev ] || { echo "missing .env.dev; run ./scripts/init-dev-env.sh" >&2; exit 1; }
+compose() { docker compose -p "$PROJECT" --env-file .env.dev "$@"; }
 artisan() { compose run --rm --no-deps -T api ./artisan "$@" 2>&1 | grep -v "^ Container"; }
 trap '[ "$KEEP" = 1 ] || compose down -v --remove-orphans >/dev/null 2>&1 || true' EXIT
 

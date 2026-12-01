@@ -21,7 +21,7 @@ What is tested about security, where, and what the M5 validation found. Security
 API=http://127.0.0.1:3000 ./scripts/security-check.sh  # a stack you started (it changes no data)
 ```
 
-It prints one line per check and exits 1 when one fails. With `JWT_SECRET` from `.env.agent` it also forges well-signed tokens; the secret is never printed. It uses up the login budget of your address for about a minute.
+It prints one line per check and exits 1 when one fails. With `JWT_SECRET` from `.env.dev` it also forges well-signed tokens; the secret is never printed. It uses up the login budget of your address for about a minute.
 
 | Group | Checks |
 |---|---|

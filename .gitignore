@@ -2,7 +2,7 @@
 .env
 .env.*
 !.env.example
-!.env.agent.example
+!.env.dev.example
 
 # --- Runtime output ---
 storage/

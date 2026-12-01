@@ -1,39 +1,39 @@
-# ADR 0028: Load shedding, proxy tepercaya, dan limiter saat tabel penuh
+# ADR 0028: Load shedding, trusted proxy, and the limiter when the table is full
 
 - Status: Accepted
-- Tanggal: 2026-11-25
-- Tiket: validasi Milestone 5 (`SYSTEM_DESIGN.md` bagian 15.5, 17.5); mengubah sebagian ADR 0024
+- Date: 2026-11-25
+- Ticket: Milestone 5 validation (`SYSTEM_DESIGN.md` section 15.5, 17.5). It changes part of ADR 0024.
 
-## Konteks
+## Context
 
-Validasi M5 menjalankan semantic dan security review atas seluruh diff M5 serta uji stres dan uji keamanan. Tiga hal ditemukan:
+The M5 validation ran a semantic and security review of the whole M5 diff, plus a stress test and a security test. Three things were found:
 
-1. **Antrean tanpa batas.** Pada uji stres di stack Compose, mulai 128 klien bersamaan **setiap** request evaluate dijawab `408`: proses menerima semua request, throughput tetap sekitar 25 keputusan baru per detik, sehingga waktu tunggu di antrean melewati timeout request 3 detik. Server tetap mengerjakan request yang kliennya sudah menyerah (817 keputusan tersimpan, 773 terlihat sukses oleh klien). Duplikat `Idempotency-Key` juga lebih dulu habis waktu di antrean daripada mencapai `lock_timeout` 2 detik (98 dari 100 mendapat `408`).
-2. **Limiter gagal terbuka saat tabel penuh (review F-02).** Pada 100.000 kunci, klien baru dilewatkan tanpa dilacak (ADR 0024 keputusan 4). Kunci login adalah alamat IP, dan satu jaringan IPv6 /64 memuat 2^64 alamat, jadi satu penyerang dapat memenuhi tabel lalu menebak password tanpa batas.
-3. **Proxy tidak dapat dikonfigurasi (review F-01).** Driver Fiber membaca `proxy_header`, `trusted_proxies`, dan `enable_trusted_proxy_check`, tetapi `config/http.go` tidak menyediakannya. Di balik proxy semua klien berbagi satu anggaran login. Bila header diaktifkan tanpa daftar proxy, `X-Forwarded-For` dikendalikan klien.
+1. **Unbounded queue.** In the stress test on the Compose stack, starting with 128 concurrent clients, **every** evaluate request was answered `408`. The process accepted all requests, and throughput stayed at about 25 new decisions per second, so the wait time in the queue passed the 3 second request timeout. The server still worked on requests whose clients had given up (817 decisions stored, 773 seen as successful by clients). Duplicates of an `Idempotency-Key` also timed out in the queue before they reached the 2 second `lock_timeout` (98 of 100 got `408`).
+2. **The limiter fails open when the table is full (review F-02).** At 100,000 keys, a new client is let through without being tracked (ADR 0024 decision 4). The login key is the IP address, and one IPv6 /64 network holds 2^64 addresses, so one attacker can fill the table and then guess passwords without a limit.
+3. **The proxy cannot be configured (review F-01).** The Fiber driver reads `proxy_header`, `trusted_proxies`, and `enable_trusted_proxy_check`, but `config/http.go` does not provide them. Behind a proxy all clients share one login budget. If the header is enabled without a list of proxies, `X-Forwarded-For` is controlled by the client.
 
-## Keputusan
+## Decision
 
-1. **Load shedding per proses.** Middleware global `InFlightLimit` (setelah `ActivityLog`, jadi request yang ditolak tetap tercatat) membatasi request yang ditangani bersamaan dengan `HTTP_MAX_IN_FLIGHT` (bawaan 64, rentang 0 sampai 10000, 0 mematikan). Di atas batas, request langsung dijawab `503 SERVICE_BUSY` dengan `Retry-After: 1` dan dihitung di `riskforge_requests_shed_total`; `riskforge_http_in_flight` menunjukkan jumlah saat ini. `/health/*` tidak pernah ditolak (dinormalkan huruf kecil dan tanpa slash akhir), agar orchestrator menilai proses dari laporannya, bukan me-restart karena sibuk. Tempat dilepas saat handler benar-benar selesai, termasuk setelah driver menjawab `408`, sehingga batas menghitung pekerjaan nyata.
-2. **Kode `SERVICE_BUSY` yang sama.** Klien cukup tahu "coba lagi sebentar"; penyebab (hash login, kunci duplikat, gate) dibedakan oleh metrics dan log, bukan oleh kode error. Kontrak tidak bertambah kode baru.
-3. **Bucket bersama saat tabel penuh.** Kunci baru yang menemukan tabel penuh dihitung pada satu bucket bersama (burst dan laju limiter yang sama). Memori tetap terbatas; banjir kunci baru ditahan bersama; klien sah yang baru tidak dikunci selamanya karena bucket itu terisi ulang. `Limiter.Take` melaporkan kunci yang tidak dilacak, sehingga `riskforge_rate_limiter_table_full_total` dihitung per request dan tidak berlebih di bawah konkurensi (review F-03).
-4. **IPv6 per /64.** Kunci login untuk alamat IPv6 adalah prefiks /64; alamat IPv4-mapped dihitung sebagai IPv4; zona dibuang.
-5. **Proxy tepercaya melalui env.** `HTTP_PROXY_HEADER` (nama header) dan `HTTP_TRUSTED_PROXIES` (alamat atau CIDR, dipisah koma) diteruskan ke driver; `enable_trusted_proxy_check` aktif bila ada proxy. Start ditolak bila header diatur tanpa proxy, proxy diatur tanpa header, nama header bukan nama header (spasi, CR LF), atau proxy bukan alamat/CIDR. Bawaan keduanya kosong: peer TCP adalah klien.
+1. **Per-process load shedding.** The global middleware `InFlightLimit` (after `ActivityLog`, so rejected requests are still logged) limits the requests handled at the same time with `HTTP_MAX_IN_FLIGHT` (default 64, range 0 to 10000, 0 turns it off). Above the limit, a request is answered immediately with `503 SERVICE_BUSY` and `Retry-After: 1`, and counted in `riskforge_requests_shed_total`. `riskforge_http_in_flight` shows the current number. `/health/*` is never rejected (normalized to lower case and without a trailing slash), so an orchestrator judges the process by its report and does not restart it because it is busy. The slot is released when the handler really finishes, including after the driver answered `408`, so the limit counts real work.
+2. **The same `SERVICE_BUSY` code.** The client only needs to know "try again shortly". The cause (login hashing, duplicate key, gate) is told apart by metrics and logs, not by the error code. The contract gets no new code.
+3. **A shared bucket when the table is full.** A new key that finds the table full is counted in one shared bucket (the same burst and rate as the limiter). Memory stays bounded. A flood of new keys is held back together. A new legitimate client is not locked out forever because that bucket refills. `Limiter.Take` reports the key that is not tracked, so `riskforge_rate_limiter_table_full_total` is counted per request and does not overcount under concurrency (review F-03).
+4. **IPv6 per /64.** The login key for an IPv6 address is the /64 prefix. An IPv4-mapped address is counted as IPv4. The zone is dropped.
+5. **Trusted proxy through env.** `HTTP_PROXY_HEADER` (the header name) and `HTTP_TRUSTED_PROXIES` (addresses or CIDRs, comma separated) are passed to the driver. `enable_trusted_proxy_check` is on when a proxy is set. Start is refused when the header is set without proxies, when proxies are set without a header, when the header name is not a header name (spaces, CR LF), or when a proxy is not an address/CIDR. Both default to empty: the TCP peer is the client.
 
-## Alternatif yang ditolak
+## Rejected alternatives
 
-| Alternatif | Alasan ditolak |
+| Alternative | Reason rejected |
 |---|---|
-| Antrean terbatas dengan waktu tunggu | Menunggu di server tetap menghabiskan anggaran 3 detik klien; menolak cepat lebih jujur dan klien dapat mengulang. |
-| Batas per route atau berbobot | Belum ada data beban per route; satu angka cukup untuk satu proses dan mudah dijelaskan. Dicatat di BACKLOG (ARC-08). |
-| Kode error baru (`OVERLOADED`) | Menambah kontrak tanpa mengubah tindakan klien. |
-| Menolak klien baru saat tabel limiter penuh | Banjir kunci palsu akan mengunci klien sah (tetap seperti ADR 0024). |
-| Mempercayai `X-Forwarded-For` secara bawaan | Setiap klien dapat memilih alamatnya sendiri dan lolos dari limit login. |
+| A bounded queue with a wait time | Waiting on the server still uses up the client's 3 second budget. Rejecting fast is more honest, and the client can retry. |
+| A limit per route or weighted | There is no load data per route yet. One number is enough for one process and is easy to explain. Noted in the BACKLOG (ARC-08). |
+| A new error code (`OVERLOADED`) | It adds to the contract without changing what the client does. |
+| Reject new clients when the limiter table is full | A flood of fake keys would lock out legitimate clients (unchanged from ADR 0024). |
+| Trust `X-Forwarded-For` by default | Every client could choose its own address and escape the login limit. |
 
-## Konsekuensi
+## Consequences
 
-- Pada overload sebagian request ditolak dengan `503`, tetapi yang diterima tetap selesai dalam batas waktu. Uji di host: 128 sampai 512 klien, p99 di bawah 1,5 detik dan tidak ada `408` (`docs/STRESS.md`).
-- Batas berlaku per proses; dengan beberapa instance batas efektif adalah batas dikali jumlah instance, sama seperti rate limit.
-- Angka 64 adalah titik awal dari ramp di Compose, bukan hasil kalibrasi produksi. Operator perlu mengukur deployment sendiri.
-- Di belakang proxy, salah mengisi `HTTP_TRUSTED_PROXIES` (misalnya CIDR terlalu luas) tetap memungkinkan pemalsuan alamat; start hanya menolak konfigurasi yang jelas salah.
-- Satu tes feature (`in_flight_test.go`) dan unit test gate, alamat klien, dan validasi konfigurasi membuktikan perilaku ini.
+- Under overload some requests are rejected with `503`, but the ones that are accepted still finish within the time limit. Test on the host: 128 to 512 clients, p99 under 1.5 seconds and no `408` (`docs/STRESS.md`).
+- The limit applies per process. With several instances the effective limit is the limit times the number of instances, the same as the rate limit.
+- The number 64 is a starting point from a ramp on Compose, not a production calibration. Operators need to measure their own deployment.
+- Behind a proxy, a wrong `HTTP_TRUSTED_PROXIES` (for example a CIDR that is too wide) still allows address spoofing. Start only refuses a clearly wrong configuration.
+- One feature test (`in_flight_test.go`) and unit tests for the gate, the client address, and the configuration validation prove this behavior.

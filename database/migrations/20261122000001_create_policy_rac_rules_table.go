@@ -74,7 +74,7 @@ func (r *M20261122000001CreatePolicyRacRulesTable) Up() error {
 }
 
 // Down Reverse the migrations. Plain DROP (no CASCADE) keeps rollback explicit. Rolling back
-// deletes all RAC rules (see AGENT_RUNBOOK.md).
+// deletes all RAC rules (see docs/DEVELOPMENT.md).
 func (r *M20261122000001CreatePolicyRacRulesTable) Down() error {
 	for _, stmt := range []string{
 		`DROP TABLE IF EXISTS policy.rac_rules`,

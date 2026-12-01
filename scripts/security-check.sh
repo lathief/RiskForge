@@ -12,7 +12,7 @@
 # The probe changes no data, but it spends the login budget of your address for about a minute.
 # With --project the stack is created on 127.0.0.1:$SEC_PORT (default 3500), migrated, seeded, and
 # removed with `down -v` on that project only; the name must start with rf-test- or rf-live-. The
-# forged well-signed tokens use JWT_SECRET from .env.agent, which is never printed. Node 22 or
+# forged well-signed tokens use JWT_SECRET from .env.dev, which is never printed. Node 22 or
 # newer runs the probe: the one on the host when there is one, otherwise a pinned Node container.
 # Exits 1 when a check fails.
 set -uo pipefail
@@ -28,8 +28,8 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
-[ -f .env.agent ] || { echo "missing .env.agent; run ./scripts/init-agent-env.sh" >&2; exit 1; }
-compose() { docker compose -p "$PROJECT" --env-file .env.agent "$@"; }
+[ -f .env.dev ] || { echo "missing .env.dev; run ./scripts/init-dev-env.sh" >&2; exit 1; }
+compose() { docker compose -p "$PROJECT" --env-file .env.dev "$@"; }
 cleanup() { if [ -n "$PROJECT" ] && [ "$KEEP" = 0 ]; then compose down -v --remove-orphans >/dev/null 2>&1 || true; fi; }
 trap cleanup EXIT
 API="${API:-http://127.0.0.1:3000}"
@@ -47,8 +47,8 @@ if [ -n "$PROJECT" ]; then
   compose exec -T api ./artisan migrate >/dev/null
   compose exec -T api ./artisan db:seed >/dev/null
 fi
-DEMO_PASSWORD="$(sed -n 's/^DEMO_USER_PASSWORD=//p' .env.agent)"
-JWT_SECRET="$(sed -n 's/^JWT_SECRET=//p' .env.agent)"
+DEMO_PASSWORD="$(sed -n 's/^DEMO_USER_PASSWORD=//p' .env.dev)"
+JWT_SECRET="$(sed -n 's/^JWT_SECRET=//p' .env.dev)"
 export DEMO_PASSWORD JWT_SECRET
 if command -v node >/dev/null 2>&1 && [ "$(node -p 'process.versions.node.split(".")[0]')" -ge 22 ]; then
   API_URL="$API" node scripts/security/probe.js

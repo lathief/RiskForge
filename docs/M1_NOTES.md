@@ -6,7 +6,7 @@ M1 delivered the foundation: a Goravel modular monolith on the official Fiber dr
 ## 1. What M1 contains
 | Ticket | What exists in the code |
 |---|---|
-| RF-001 Bootstrap | Goravel v1.18.1 with the Fiber HTTP driver (`config/http.go`), `bootstrap/app.go` (middleware, routing, providers), `compose.yaml` and `Dockerfile`, health routes, `scripts/init-agent-env.sh`, `AGENT_RUNBOOK.md` |
+| RF-001 Bootstrap | Goravel v1.18.1 with the Fiber HTTP driver (`config/http.go`), `bootstrap/app.go` (middleware, routing, providers), `compose.yaml` and `Dockerfile`, health routes, `scripts/init-dev-env.sh`, `docs/DEVELOPMENT.md` |
 | RF-002 PostgreSQL foundation | Postgres driver, logical schemas, Artisan migrations, `tx.Manager` port and the `database.Manager` adapter, query logging |
 | RF-003 Identity and RBAC | Users, roles, JWT login, `Authenticate` and `RequirePermission` middleware, the permission matrix |
 | RF-004 Product catalog | `catalog.products`, four endpoints, domain validation, paging |
@@ -26,7 +26,7 @@ app/platform/             tx (transaction port), database (adapter), logging
 app/support/              ValidateConfig and the docs gating helpers
 database/                 migrations and demo seeders
 ```
-- **Dependency direction.** `domain` imports no framework. `application` depends on ports it defines (`UserRepository`, `PasswordHasher`, `ProductRepository`, `tx.Manager`). Infrastructure adapters and controllers import the framework. Controllers pass `ctx.Context()`, never the Goravel `http.Context`, to use cases, so a pooled context cannot leak into a database call (`AGENT_RUNBOOK.md`).
+- **Dependency direction.** `domain` imports no framework. `application` depends on ports it defines (`UserRepository`, `PasswordHasher`, `ProductRepository`, `tx.Manager`). Infrastructure adapters and controllers import the framework. Controllers pass `ctx.Context()`, never the Goravel `http.Context`, to use cases, so a pooled context cannot leak into a database call (`docs/DEVELOPMENT.md`).
 - **One transaction mechanism.** Use cases call `tx.Manager.WithinTransaction`; repositories always call `database.Manager.Querier(ctx)`, which returns the transaction carried by the context or a plain connection. Nested calls join the outer transaction. A panic inside the function rolls back. Every raw statement is timed and recorded in `query.log` with the module label (`app/platform/database/logged_tx.go`).
 - **Modules and schemas.** Schemas `identity`, `catalog`, `dictionary`, `policy`, `approval`, `decision`, and `audit` are created by the first migration (`database/migrations/20261117000001_create_logical_schemas.go`). Only `identity` and `catalog` hold tables in M1.
 - **Middleware order.** Global: `RequestID` first, `ActivityLog` after it, and `Recover` as the panic handler. Per route: `Module` label, then `Authenticate`, then `RequirePermission`. `RequirePermission` fails closed: a request without a principal is a 401, never an open route.
@@ -64,7 +64,7 @@ Errors use one envelope: `{"error":{"code","message","details"?},"request_id"}` 
 Four JSON files in `storage/logs` (ADR 0004): `activity.log` (one entry per request, redacted headers and bodies), `error.log` (panics and handled errors), `lifetime.log` (starting, signal, stopped, crashed), and `query.log` (every statement and transaction with its duration, slow flag, and module). Sensitive keys (passwords, tokens, authorization, cookies, secrets, card and account numbers, `nik`, and similar) are replaced by `[REDACTED]`; a body that cannot be redacted is logged by size only. A request that exceeds the deadline is logged as `408` even if the handler finished later. In the release image bodies and files are off and logs go to stdout.
 
 ## 8. Tooling
-- **Compose sandbox.** `compose.yaml` runs `api` and `db` (PostgreSQL 18) with no published database port, `no-new-privileges` on both, and all Linux capabilities dropped on `api`. Each session uses its own project name (`rf-dev`, `rf-test-<ticket>`); Go, migrations, and tests run in containers (`AGENT_RUNBOOK.md`).
+- **Compose sandbox.** `compose.yaml` runs `api` and `db` (PostgreSQL 18) with no published database port, `no-new-privileges` on both, and all Linux capabilities dropped on `api`. Each session uses its own project name (`rf-dev`, `rf-test-<ticket>`); Go, migrations, and tests run in containers (`docs/DEVELOPMENT.md`).
 - **Release image.** `Dockerfile` builds a static binary from a digest-pinned base and runs as user `app`.
 - **Swagger UI and Postman** (DX-001). `/swagger`, `/swagger/assets/{file}`, and `/openapi.yaml` exist only when `DOCS_ENABLED` is true and the environment is local or testing; they serve a fixed set of files under a strict Content-Security-Policy. `api/openapi/openapi.yaml` is the single contract; `scripts/generate-postman.sh` regenerates the collection in a network-less container from a lockfile and `--check` fails if it is stale; `scripts/smoke-postman.sh` runs it with Newman as the read-only auditor.
 

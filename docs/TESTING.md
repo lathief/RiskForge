@@ -7,10 +7,10 @@ Measured statement coverage of every package is in [COVERAGE.md](COVERAGE.md); `
 
 ```sh
 P=rf-test-<ticket>                                   # one disposable project per ticket or session
-docker compose -p $P --env-file .env.agent up -d db
-docker compose -p $P --env-file .env.agent run --rm --no-deps api go vet ./...
-docker compose -p $P --env-file .env.agent run --rm --no-deps -e HASH_BCRYPT_ROUNDS=4 api go test -race -count=1 -timeout 25m ./...
-docker compose -p $P --env-file .env.agent down -v --remove-orphans
+docker compose -p $P --env-file .env.dev up -d db
+docker compose -p $P --env-file .env.dev run --rm --no-deps api go vet ./...
+docker compose -p $P --env-file .env.dev run --rm --no-deps -e HASH_BCRYPT_ROUNDS=4 api go test -race -count=1 -timeout 25m ./...
+docker compose -p $P --env-file .env.dev down -v --remove-orphans
 ```
 
 `-timeout 25m` is needed for the whole tree: `tests/feature` takes about 10 minutes with `-race` (603 s at RF-022), the same as Go's default test timeout.

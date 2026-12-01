@@ -20,8 +20,8 @@ case "$PROJECT" in
   rf-test-*) ;;
   *) echo "project name must start with rf-test- (it is deleted at the end): $PROJECT" >&2; exit 1 ;;
 esac
-[ -f .env.agent ] || { echo "missing .env.agent; run ./scripts/init-agent-env.sh" >&2; exit 1; }
-compose=(docker compose -p "$PROJECT" --env-file .env.agent)
+[ -f .env.dev ] || { echo "missing .env.dev; run ./scripts/init-dev-env.sh" >&2; exit 1; }
+compose=(docker compose -p "$PROJECT" --env-file .env.dev)
 trap '"${compose[@]}" down -v --remove-orphans >/dev/null 2>&1 || true' EXIT
 
 "${compose[@]}" up -d db >/dev/null

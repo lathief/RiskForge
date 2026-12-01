@@ -104,7 +104,7 @@ func (r *M20261123000001CreatePolicyScorecardTables) Up() error {
 }
 
 // Down Reverse the migrations. Plain DROP (no CASCADE) keeps rollback explicit. Rolling back
-// deletes every scorecard (see AGENT_RUNBOOK.md).
+// deletes every scorecard (see docs/DEVELOPMENT.md).
 func (r *M20261123000001CreatePolicyScorecardTables) Down() error {
 	for _, stmt := range []string{
 		`DROP TABLE IF EXISTS policy.scorecard_bins`,

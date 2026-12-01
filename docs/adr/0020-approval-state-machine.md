@@ -1,41 +1,41 @@
 # ADR 0020: Approval state machine
 
 - Status: Accepted
-- Tanggal: 2026-11-23
-- Tiket: RF-019 (`SYSTEM_DESIGN.md` bagian 7.2, 9.3, 11.2, 11.3, 11.6, 14.1)
-- Catatan: keputusan 10 dan batasan "Versi `APPROVED` belum dievaluasi" serta "Approval belum menulis audit event" digantikan oleh [ADR 0021](0021-atomic-publishing.md): approval terakhir mem-publish versi dalam transaksi yang sama dan menulis `POLICY_VERSION_PUBLISHED` ke `audit.events`.
+- Date: 2026-11-23
+- Ticket: RF-019 (`SYSTEM_DESIGN.md` section 7.2, 9.3, 11.2, 11.3, 11.6, 14.1)
+- Note: decision 10 and the limitations "`APPROVED` versions are not evaluated yet" and "Approval does not write audit events yet" are superseded by [ADR 0021](0021-atomic-publishing.md): the last approval publishes the version in the same transaction and writes `POLICY_VERSION_PUBLISHED` to `audit.events`.
 
-## Konteks
+## Context
 
-Sampai RF-018 submit hanya membekukan draft menjadi `PENDING_APPROVAL`, dan tidak ada jalan menuju `APPROVED` atau `REJECTED` selain seeder pengembangan. Bagian 11.3 menetapkan invariant: submitter tidak pernah bertindak, role dan scope diperiksa dari identitas server-side, satu approval valid per actor per step dan approver unik dihitung untuk quorum, hanya step aktif yang menerima aksi, request memakai snapshot versi workflow, dan aksi bersamaan menghasilkan quorum dan transisi tepat sekali. Bagian 5.2 menetapkan `approval` bergantung pada `policy`, bukan sebaliknya.
+Up to RF-018, submit only froze a draft into `PENDING_APPROVAL`, and there was no path to `APPROVED` or `REJECTED` other than the development seeder. Section 11.3 sets the invariants. The submitter never acts. Role and scope are checked from the server-side identity. There is one valid approval per actor per step, and unique approvers count toward the quorum. Only the active step accepts actions. A request uses the snapshot of the workflow version. Concurrent actions produce the quorum and the transition exactly once. Section 5.2 says `approval` depends on `policy`, not the other way around.
 
-## Keputusan
+## Decision
 
-1. **Submit dilayani modul approval.** Route `POST /policy-versions/{version_id}/submit` tetap, tetapi use case-nya `approval/application.RequestService.Submit`, yang dalam satu transaksi memanggil `PolicyService.Submit` (validasi penuh dan freeze) lewat port `PolicyGateway`, mencari versi workflow saat ini, dan membuat request. Modul policy tidak mengimpor approval, sehingga tidak ada dependensi melingkar. Respons tetap versi beku ditambah `approval_request` (perubahan aditif). Produk + scope tanpa workflow ditolak `409 APPROVAL_WORKFLOW_NOT_CONFIGURED` dan draft tetap `DRAFT`.
-2. **Request mem-pin isi.** Baris request menyimpan `policy_version_id`, `policy_checksum`, nomor versi, produk, scope, dan `workflow_version_id`. Data produk dan nomor disalin supaya membaca request tidak perlu membaca tabel modul policy. Hasil akhir hanya diterapkan bila versi masih `PENDING_APPROVAL` dengan checksum yang sama (`PolicyService.ConcludeReview`).
-3. **State machine murni.** `approval/domain.Decide(request, actor, action)` tanpa database. Urutan pemeriksaan: request terbuka, step yang dikirim cocok, bukan submitter, belum pernah bertindak, role dan scope cocok. Hasilnya transisi (step berikutnya, `APPROVED`, atau `REJECTED`).
-4. **Satu aksi per orang per request.** Lebih ketat dari "satu per step": orang yang sama tidak dapat memenuhi dua tier, sehingga multi-level selalu berarti orang berbeda. Unique `(request_id, actor_id)` menegakkannya di database; unique `(request, step, actor)` Bagian 7.2 tersirat di dalamnya.
-5. **Kunci baris request.** `Act` membaca request `FOR UPDATE`, memutuskan, menyimpan aksi, memperbarui status, dan bila tertutup memperbarui versi policy, dalam satu transaksi. Aksi bersamaan antre di kunci itu; yang datang setelah request tertutup mendapat `409`.
-6. **Scope approver di identity.** Tabel `identity.user_approval_scopes` dan `Principal.ApprovalScopes`, dibaca bersama role pada setiap request oleh middleware autentikasi. Body aksi hanya menerima `action`, `comment`, dan `step`; role tidak dapat diklaim.
-7. **REJECT wajib komentar**, agar maker tahu apa yang harus direvisi. Revisi adalah clone ke draft baru; request yang ditolak tetap tercatat.
-8. **`step` opsional di body** melindungi dari keputusan di layar usang: bila tidak sama dengan step aktif, `409 APPROVAL_STEP_NOT_ACTIVE`.
-9. **Pertahanan berlapis di database.** Trigger menolak request untuk versi yang bukan `PENDING_APPROVAL` dengan checksum itu, perubahan identitas request, step mundur, perubahan request tertutup, `DELETE`, aksi oleh submitter, aksi pada step selain step aktif, serta perubahan atau penghapusan aksi.
-10. **Approval terakhir belum mem-publish.** Versi menjadi `APPROVED` dan request `APPROVED`; RF-020 menambahkan perpindahan binding, arsip versi lama, dan audit ke transaksi yang sama.
+1. **The approval module serves submit.** The route `POST /policy-versions/{version_id}/submit` stays, but its use case is `approval/application.RequestService.Submit`. In one transaction it calls `PolicyService.Submit` (full validation and freeze) through the `PolicyGateway` port, finds the current workflow version, and creates the request. The policy module does not import approval, so there is no circular dependency. The response is still the frozen version plus `approval_request` (an additive change). A product + scope without a workflow is rejected with `409 APPROVAL_WORKFLOW_NOT_CONFIGURED` and the draft stays `DRAFT`.
+2. **The request pins the content.** The request row stores `policy_version_id`, `policy_checksum`, the version number, the product, the scope, and `workflow_version_id`. Product data and the number are copied so that reading a request does not need to read the tables of the policy module. The final result is applied only if the version is still `PENDING_APPROVAL` with the same checksum (`PolicyService.ConcludeReview`).
+3. **A pure state machine.** `approval/domain.Decide(request, actor, action)` has no database. The order of checks is: the request is open, the submitted step matches, the actor is not the submitter, the actor has not acted before, and role and scope match. The result is a transition (next step, `APPROVED`, or `REJECTED`).
+4. **One action per person per request.** This is stricter than "one per step". The same person cannot fill two tiers, so multi-level always means different people. A unique `(request_id, actor_id)` enforces it in the database. The unique `(request, step, actor)` of Section 7.2 is implied by it.
+5. **Lock the request row.** `Act` reads the request `FOR UPDATE`, decides, stores the action, updates the status, and if the request is closed, updates the policy version, all in one transaction. Concurrent actions queue on that lock. An action that arrives after the request is closed gets `409`.
+6. **Approver scope in identity.** The table `identity.user_approval_scopes` and `Principal.ApprovalScopes` are read together with the role on every request by the authentication middleware. The action body accepts only `action`, `comment`, and `step`. A role cannot be claimed.
+7. **REJECT requires a comment**, so the maker knows what to revise. A revision is a clone into a new draft. The rejected request stays on record.
+8. **`step` is optional in the body** and protects against decisions made on a stale screen. If it differs from the active step, the response is `409 APPROVAL_STEP_NOT_ACTIVE`.
+9. **Defense in depth in the database.** Triggers reject a request for a version that is not `PENDING_APPROVAL` with that checksum, a change to the request identity, a backward step, a change to a closed request, `DELETE`, an action by the submitter, an action on a step other than the active step, and any change or deletion of actions.
+10. **The last approval does not publish yet.** The version becomes `APPROVED` and the request `APPROVED`. RF-020 adds the binding switch, the archiving of the old version, and the audit event to the same transaction.
 
-## Alternatif yang ditolak
+## Rejected alternatives
 
-| Alternatif | Alasan ditolak |
+| Alternative | Reason rejected |
 |---|---|
-| Policy module membuat request saat submit | Membuat `policy` bergantung pada `approval` dan melingkar dengan dependensi Bagian 5.2. |
-| Endpoint submit terpisah di `/approval-requests` | Klien dan Postman sudah memakai submit policy; dua jalan menuju `PENDING_APPROVAL` membuka versi beku tanpa request. |
-| Satu aksi per orang per step | Memungkinkan satu orang menyetujui dua tier bila memegang dua scope. |
-| Optimistic concurrency (kolom versi) | Butuh retry di klien; kunci baris sederhana dan durasinya pendek. |
-| Role/scope dari token JWT | Perubahan role tidak terlihat sampai token kedaluwarsa; Bagian 11.3 meminta identitas server-side. |
-| Satu request terbuka per paket policy | Tidak diminta desain dan memblokir pengajuan versi berikutnya; publish RF-020 menangani versi yang disetujui belakangan. |
+| The policy module creates the request on submit | It makes `policy` depend on `approval`, which is circular with the dependencies of Section 5.2. |
+| A separate submit endpoint under `/approval-requests` | Clients and Postman already use policy submit. Two paths to `PENDING_APPROVAL` would open a frozen version without a request. |
+| One action per person per step | One person could approve two tiers if they hold two scopes. |
+| Optimistic concurrency (version column) | It needs retry in the client. A row lock is simple and its duration is short. |
+| Role/scope from the JWT token | A role change is not visible until the token expires. Section 11.3 requires the server-side identity. |
+| One open request per policy package | The design does not ask for it, and it blocks submitting the next version. The RF-020 publish handles a version that is approved later. |
 
-## Konsekuensi
+## Consequences
 
-- Setiap produk yang di-submit butuh workflow; tes dan seeder membuat workflow demo `KTA_DEMO`.
-- `DemoActivePolicySeeder` tetap jalan pintas pengembangan yang memakai `PolicyService.Submit` tanpa request (Bagian 17); tidak ada endpoint yang melewati approval.
-- Versi `APPROVED` belum dievaluasi sampai RF-020.
-- Approval belum menulis audit event (RF-022); aksi dan request adalah riwayatnya.
+- Every submitted product needs a workflow. Tests and the seeder create the demo workflow `KTA_DEMO`.
+- `DemoActivePolicySeeder` stays a development shortcut that uses `PolicyService.Submit` without a request (Section 17). No endpoint bypasses approval.
+- `APPROVED` versions are not evaluated until RF-020.
+- Approval does not write audit events yet (RF-022). The actions and the request are its history.

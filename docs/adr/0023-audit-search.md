@@ -1,38 +1,38 @@
-# ADR 0023: Pencarian audit dan riwayat approval
+# ADR 0023: Audit search and approval history
 
 - Status: Accepted
-- Tanggal: 2026-11-24
-- Tiket: RF-022 (`SYSTEM_DESIGN.md` bagian 7.4, 11.9, 13.1)
+- Date: 2026-11-24
+- Ticket: RF-022 (`SYSTEM_DESIGN.md` section 7.4, 11.9, 13.1)
 
-## Konteks
+## Context
 
-Tabel `audit.events` append-only sudah ada sejak RF-020 dan hanya ditulis. Tiket RF-022 meminta pencarian dengan izin, riwayat hasil dan approval, serta field yang disanitasi. Skenario Bagian 4 nomor 9: auditor mencari hasil evaluasi beserta policy version dan trace. Di M4 hanya publish dan konfigurasi workflow yang menjadi event; submit, persetujuan antara, dan penolakan hanya ada di `approval.actions` (M4-ARC-01). Urutan event dalam satu transaksi tidak pasti, karena `occurred_at` memakai `now()` (awal transaksi) dan id berupa UUID acak (M4-REL-03).
+The append-only `audit.events` table has existed since RF-020 and is only written to. Ticket RF-022 asks for search with permissions, a history of results and approvals, and sanitized fields. Scenario 9 of Section 4: an auditor looks up an evaluation result together with the policy version and trace. In M4 only publish and workflow configuration are events. Submit, intermediate approvals, and rejections exist only in `approval.actions` (M4-ARC-01). The order of events within one transaction is not fixed, because `occurred_at` uses `now()` (the start of the transaction) and the id is a random UUID (M4-REL-03).
 
-## Keputusan
+## Decision
 
-1. **Dua operasi baca, satu izin.** `GET /audit/events` dan `GET /audit/decisions`, keduanya `audit:read` (hanya `AUDITOR`). Tidak ada operasi tulis; mencari audit bukan event audit.
-2. **Riwayat approval adalah event milik aggregate-nya, bukan endpoint ketiga.** Submit menulis `APPROVAL_REQUEST_OPENED`, setiap aksi menulis `APPROVAL_ACTION_RECORDED`, dan penutupan menulis `APPROVAL_REQUEST_CLOSED`, semuanya untuk aggregate `APPROVAL_REQUEST` dalam transaksi yang sama dengan perubahannya. Riwayat satu request adalah `aggregate_type=APPROVAL_REQUEST&aggregate_id=<id>&order=asc`. Riwayat publish suatu versi adalah event `POLICY_VERSION_PUBLISHED` untuk `POLICY_VERSION`. Satu mekanisme pencarian melayani semua entitas.
-3. **Event hanya memuat kode dan identifier.** Komentar approver (teks bebas) tetap di `approval.actions`. Data pemohon tidak pernah masuk (Bagian 7.4). Kegagalan menulis event membatalkan perubahannya, sama seperti publish.
-4. **Sanitasi dua lapis.** Penulis hanya mengirim identifier; saat dibaca, `data` tetap melewati redaksi yang sama dengan log (`logging.RedactMap`), sehingga nilai di bawah key seperti `password` atau `api_key` tidak pernah keluar walau ada penulis yang keliru. Aktor ditampilkan sebagai id dan username.
-5. **Daftar decision tidak membawa input dan trace.** `GET /audit/decisions` mengembalikan hasil, grade, skor, reason code, dan policy version beserta checksum. Input pemohon dan trace satu decision tetap lewat `GET /decisions/{decision_id}` (auditor boleh membaca semuanya, RF-015). Kueri tidak membaca kolom `input_snapshot`, `outcome`, atau `rule_traces`. Body route ini tidak ditulis ke `activity.log`, seperti route decision.
-6. **Pencarian decision ada di modul decision.** Modul audit tidak membaca tabel `decision.*`; `HistoryService` dan `DecisionRepository.Search` milik modul decision, dan controller audit memanggilnya.
-7. **Urutan pasti lewat kolom `seq`.** Migration menambah `audit.events.seq` (identity). Urutan pencarian `occurred_at, seq`. Menambah kolom bukan `UPDATE`, jadi trigger append-only tidak terpicu.
-8. **Filter berparameter tetap.** Setiap filter adalah parameter `NULL`-able pada satu pernyataan SQL; tidak ada SQL yang disusun dari input. Paginasi `page`/`per_page` (maksimum 10000 dan 100) seperti daftar lain; `from` inklusif, `to` eksklusif, RFC 3339.
+1. **Two read operations, one permission.** `GET /audit/events` and `GET /audit/decisions`, both `audit:read` (`AUDITOR` only). There is no write operation. Searching the audit log is not an audit event.
+2. **Approval history is events owned by the aggregate, not a third endpoint.** Submit writes `APPROVAL_REQUEST_OPENED`, each action writes `APPROVAL_ACTION_RECORDED`, and closing writes `APPROVAL_REQUEST_CLOSED`, all for the aggregate `APPROVAL_REQUEST` in the same transaction as the change. The history of one request is `aggregate_type=APPROVAL_REQUEST&aggregate_id=<id>&order=asc`. The publish history of a version is the `POLICY_VERSION_PUBLISHED` event for `POLICY_VERSION`. One search mechanism serves all entities.
+3. **Events contain only codes and identifiers.** The approver comment (free text) stays in `approval.actions`. Applicant data never enters (Section 7.4). A failure to write the event cancels its change, the same as publish.
+4. **Two layers of sanitization.** The writer sends only identifiers. When read, `data` still passes through the same redaction as logs (`logging.RedactMap`), so values under keys such as `password` or `api_key` never leave even if a writer makes a mistake. The actor is shown as id and username.
+5. **The decision list does not carry input and trace.** `GET /audit/decisions` returns the result, grade, score, reason codes, and the policy version with its checksum. The applicant input and the trace of one decision still go through `GET /decisions/{decision_id}` (an auditor may read all of them, RF-015). The query does not read the columns `input_snapshot`, `outcome`, or `rule_traces`. The body of this route is not written to `activity.log`, like the decision routes.
+6. **Decision search lives in the decision module.** The audit module does not read the `decision.*` tables. `HistoryService` and `DecisionRepository.Search` belong to the decision module, and the audit controller calls them.
+7. **Exact order through a `seq` column.** A migration adds `audit.events.seq` (identity). The search order is `occurred_at, seq`. Adding a column is not an `UPDATE`, so the append-only trigger does not fire.
+8. **Fixed parameterized filters.** Each filter is a nullable parameter in one SQL statement. No SQL is built from input. Pagination uses `page`/`per_page` (maximum 10000 and 100) like other lists. `from` is inclusive, `to` is exclusive, RFC 3339.
 
-## Alternatif yang ditolak
+## Rejected alternatives
 
-| Alternatif | Alasan ditolak |
+| Alternative | Reason rejected |
 |---|---|
-| `GET /audit/approval-requests/{id}/history` terpisah | Menduplikasi pencarian event; satu filter aggregate sudah menjawabnya. |
-| Menggabungkan `approval.actions` ke dalam riwayat saat dibaca | Dua sumber untuk satu fakta; event dalam transaksi yang sama sudah cukup dan juga mencakup submit dan penutupan. |
-| Menampilkan input pemohon di daftar decision | Memperluas paparan data keuangan tanpa retensi atau masking (SEC-01); detail satu decision sudah tersedia. |
-| Mengurutkan dengan `occurred_at, id` | Id acak; event satu transaksi bisa terbalik. |
-| Menulis event untuk setiap evaluate dan baca decision | Menambah satu tulis pada jalur panas dan pada setiap baca; ditunda (SEC-07, RF-023/RF-024 mengukur dampaknya). |
+| A separate `GET /audit/approval-requests/{id}/history` | It duplicates event search. One aggregate filter already answers it. |
+| Merge `approval.actions` into the history at read time | Two sources for one fact. Events in the same transaction are enough and also cover submit and closing. |
+| Show applicant input in the decision list | It widens exposure of financial data without retention or masking (SEC-01). The detail of one decision is already available. |
+| Order by `occurred_at, id` | The id is random, so events of one transaction can be reversed. |
+| Write an event for every evaluate and every decision read | It adds one write to the hot path and to every read. Deferred (SEC-07, RF-023/RF-024 measure the impact). |
 
-## Konsekuensi
+## Consequences
 
-- Request yang dibuka sebelum RF-022 tidak punya `APPROVAL_REQUEST_OPENED` dan aksi lamanya tidak punya event; `approval.actions` tetap menjadi catatan mereka. Tidak ada backfill (append-only, dan waktu aslinya tidak dapat dibuktikan sebagai event).
-- Pencarian dengan filter `action` tanpa filter lain memindai `audit.events`; indeks `(aggregate_type, aggregate_id, occurred_at)` dan `(occurred_at DESC)` serta `(actor_id, occurred_at DESC)` melayani kasus umum. Ukuran dan indeks tambahan diputuskan setelah pengukuran (RF-024).
-- Pencarian decision tanpa filter mengurutkan `decision.runs` menurut `created_at`; tidak ada indeks tunggal untuk itu sampai volumenya terukur.
-- `COUNT(*)` setiap halaman memindai baris yang cocok; cukup untuk demo, bukan untuk jutaan event.
-- Evaluate dan baca decision belum menjadi event audit (SEC-07).
+- Requests opened before RF-022 have no `APPROVAL_REQUEST_OPENED`, and their old actions have no events. `approval.actions` remains their record. There is no backfill (the table is append-only, and the original time cannot be proven as an event).
+- A search with only the `action` filter scans `audit.events`. The indexes `(aggregate_type, aggregate_id, occurred_at)`, `(occurred_at DESC)`, and `(actor_id, occurred_at DESC)` serve the common cases. Size and extra indexes will be decided after measurement (RF-024).
+- A decision search without filters orders `decision.runs` by `created_at`. There is no single index for that until the volume is measured.
+- The `COUNT(*)` of each page scans the matching rows. This is enough for the demo, not for millions of events.
+- Evaluate and decision reads are not audit events yet (SEC-07).

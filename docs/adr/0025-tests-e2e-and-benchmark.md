@@ -1,36 +1,36 @@
-# ADR 0025: Golden case lewat HTTP, e2e, satu perintah tes, dan benchmark
+# ADR 0025: Golden cases over HTTP, e2e, one test command, and benchmarks
 
 - Status: Accepted
-- Tanggal: 2026-11-24
-- Tiket: RF-024 (`SYSTEM_DESIGN.md` bagian 12, 15.3, 16.1, 16.3)
+- Date: 2026-11-24
+- Ticket: RF-024 (`SYSTEM_DESIGN.md` section 12, 15.3, 16.1, 16.3)
 
-## Konteks
+## Context
 
-Bagian 16.1 meminta piramida tes (unit, integrasi database, HTTP/E2E, konkurensi, keamanan) dan baseline performa dengan p50/p95/p99 yang dilaporkan terpisah untuk engine saja dan end-to-end. Sampai RF-023 ada 855 tes dan `m4-e2e.sh`, tetapi sepuluh golden case Bagian 12 tersebar di banyak tes tanpa peta, hanya governance yang punya skrip e2e, tidak ada satu perintah untuk seluruh pemeriksaan, `gofmt -l` tidak dapat dipakai di checkout Windows karena CRLF (TST-02), dan satu-satunya benchmark (`BenchmarkResolveAndEvaluate`) bersifat informal.
+Section 16.1 asks for a test pyramid (unit, database integration, HTTP/E2E, concurrency, security) and a performance baseline with p50/p95/p99 reported separately for the engine only and end to end. Up to RF-023 there were 855 tests and `m4-e2e.sh`, but the ten golden cases of Section 12 were spread over many tests without a map. Only governance had an e2e script. There was no single command for all checks. `gofmt -l` could not be used on a Windows checkout because of CRLF (TST-02). The only benchmark (`BenchmarkResolveAndEvaluate`) was informal.
 
-## Keputusan
+## Decision
 
-1. **Golden case lewat HTTP di satu file bernama sesuai kasus.** `tests/feature/golden_test.go` memuat `TestGolden01` sampai `TestGolden10`, memakai policy `KTA_DEMO` yang di-seed dan jalur lengkap (request, dictionary, features, RAC, scorecard, matrix, presedensi, penyimpanan). Kasus 5 (skor tepat di batas matrix) tidak dapat dicapai oleh scorecard demo (skor yang mungkin 420 sampai 685, tanpa 500 atau 650), sehingga tes mensimulasikan draft dengan scorecard yang memetakan satu usia ke satu skor eksak (499,99; 500,00; 649,99; 650,00). Kasus yang lebih halus tetap di unit test domain; file ini hanya menjaga janji desain end to end.
-2. **Satu skrip e2e untuk seluruh API.** `m4-e2e.sh` diganti `e2e.sh`, 130 pemeriksaan dalam lima bagian (M1 sampai M5) mengikuti alur Bagian 16.1. Tanpa dependency di host: `curl`, `grep`, `sed` (tidak ada `jq`). Dengan `--project` skrip membuat dan menghapus stack sekali pakai (nama harus `rf-test-*` atau `rf-live-*`, `down -v` hanya project itu) dan menjalankan koleksi Postman, sehingga RF-025 dapat memanggilnya apa adanya. Tanpa `--project` ia mengubah data stack yang dituju, dan itu tertulis di bantuan skrip.
-3. **`scripts/test.sh` sebagai satu perintah.** `gofmt` memakai salinan tanpa CR (TST-02 teratasi untuk jalan lokal), lalu `go vet`, `go test -race ./...` dengan `-timeout 25m`, lalu tes konkurensi diulang (`-count`, bawaan 3). Keluaran penuh disimpan di `storage/test/`.
-4. **Benchmark dipisah dua.** Engine-only memakai `go test -bench` pada paket yang bersangkutan (evaluasi policy per jenis hasil, paralel, kompilasi, hash idempotency, metrics, limiter), tanpa HTTP dan database. End-to-end memakai generator beban kecil tanpa dependency (`scripts/bench/load.js`, Node 22, `fetch`, loop tertutup, nearest-rank percentile) di container pada jaringan project, jadi database tidak pernah diekspos ke host. Skrip mencatat lingkungan (mesin, Docker, Go, PostgreSQL, commit), konfigurasi stack, dan puncak CPU dan memori container. Rate limit dimatikan selama pengukuran dan log mengikuti image release secara bawaan, karena yang diukur adalah aplikasi, bukan limiter atau log dev; `--dev-logging` mengukur biaya log.
-5. **Compose meneruskan tiga variabel** (`RATE_LIMIT_ENABLED`, `LOG_FILES`, `LOG_HTTP_BODIES`; validasi M5 menambah `HTTP_MAX_IN_FLIGHT`, `HTTP_PROXY_HEADER`, `HTTP_TRUSTED_PROXIES`) dengan bawaan yang sama dengan aplikasi, supaya skrip dapat mengaturnya tanpa mengubah `up` biasa.
-6. **Angka dicatat, tidak dijadikan gerbang.** `docs/BENCHMARK.md` memuat satu run per konfigurasi dengan peringatan variasi dan tanpa SLO; tidak ada tes yang gagal karena latensi.
+1. **Golden cases over HTTP in one file named after the cases.** `tests/feature/golden_test.go` contains `TestGolden01` to `TestGolden10`. They use the seeded `KTA_DEMO` policy and the full path (request, dictionary, features, RAC, scorecard, matrix, precedence, storage). Case 5 (a score exactly on a matrix boundary) cannot be reached by the demo scorecard (possible scores are 420 to 685, without 500 or 650). The test therefore simulates a draft with a scorecard that maps one age to one exact score (499.99; 500.00; 649.99; 650.00). Finer cases stay in domain unit tests. This file only guards the design promises end to end.
+2. **One e2e script for the whole API.** `m4-e2e.sh` is replaced by `e2e.sh`, with 130 checks in five parts (M1 to M5) following the flow of Section 16.1. It has no host dependencies except `curl`, `grep`, and `sed` (there is no `jq`). With `--project` the script creates and removes a throwaway stack (the name must be `rf-test-*` or `rf-live-*`, and `down -v` affects only that project) and runs the Postman collection, so RF-025 can call it as it is. Without `--project` it changes the data of the target stack, and this is written in the script help.
+3. **`scripts/test.sh` as one command.** `gofmt` uses a copy without CR (TST-02 is resolved for the local path), then `go vet`, then `go test -race ./...` with `-timeout 25m`, then the concurrency tests are repeated (`-count`, default 3). The full output is saved in `storage/test/`.
+4. **Benchmarks are split in two.** Engine-only uses `go test -bench` in the relevant packages (policy evaluation per result type, parallel, compilation, idempotency hash, metrics, limiter), without HTTP and database. End-to-end uses a small load generator without dependencies (`scripts/bench/load.js`, Node 22, `fetch`, closed loop, nearest-rank percentile) in a container on the project network, so the database is never exposed to the host. The script records the environment (machine, Docker, Go, PostgreSQL, commit), the stack configuration, and the peak CPU and memory of the containers. Rate limit is off during measurement and logs follow the release image by default, because what is measured is the application, not the limiter or dev logs. `--dev-logging` measures the cost of logs.
+5. **Compose passes three variables** (`RATE_LIMIT_ENABLED`, `LOG_FILES`, `LOG_HTTP_BODIES`; the M5 validation adds `HTTP_MAX_IN_FLIGHT`, `HTTP_PROXY_HEADER`, `HTTP_TRUSTED_PROXIES`) with the same defaults as the application, so the script can set them without changing a normal `up`.
+6. **Numbers are recorded, not used as a gate.** `docs/BENCHMARK.md` contains one run per configuration with a warning about variation and no SLO. No test fails because of latency.
 
-## Alternatif yang ditolak
+## Rejected alternatives
 
-| Alternatif | Alasan ditolak |
+| Alternative | Reason rejected |
 |---|---|
-| Tool beban eksternal (k6, wrk, vegeta) | Menambah image dan versi untuk dipin; yang dibutuhkan hanya loop tertutup, histogram, dan persentil. |
-| Mengukur dari host lewat port yang dipublikasikan | Menambah NAT Docker Desktop dan CPU `curl`; di jaringan project hanya jalur aplikasi yang diukur. |
-| `go test` dengan benchmark HTTP in-process | Tidak melewati driver Fiber nyata dan koneksi database; tidak mewakili end to end. |
-| Gerbang performa di CI | Satu mesin, satu run, tanpa baseline stabil; hasilnya akan flaky. Diputuskan setelah ada data berulang. |
-| Memakai `jq` di `e2e.sh` | Dependency host tambahan; pemeriksaan teks cukup untuk status dan field yang dicari. |
-| Memperbaiki biaya query per request dalam tiket ini | Tiket ini mengukur; optimasi mengubah jalur request dan butuh ADR sendiri (REL-08). |
+| An external load tool (k6, wrk, vegeta) | It adds an image and versions to pin. All that is needed is a closed loop, a histogram, and percentiles. |
+| Measure from the host through the published port | It adds Docker Desktop NAT and `curl` CPU. On the project network only the application path is measured. |
+| `go test` with an in-process HTTP benchmark | It does not go through the real Fiber driver and the database connection, so it does not represent end to end. |
+| A performance gate in CI | One machine, one run, no stable baseline. The result would be flaky. It will be decided after there is repeated data. |
+| Use `jq` in `e2e.sh` | An extra host dependency. Text checks are enough for the status and fields being looked up. |
+| Fix the per-request query cost in this ticket | This ticket measures. Optimization changes the request path and needs its own ADR (REL-08). |
 
-## Konsekuensi
+## Consequences
 
-- Pemeriksaan teks pada `e2e.sh` dapat lolos atau gagal karena perubahan format JSON yang tidak berarti; keuntungannya skrip berjalan di mesin apa pun dengan Bash dan `curl`. Golden test Go adalah pemeriksaan yang lebih ketat.
-- `e2e.sh` menjaga rate limit tetap menyala karena bagian M5 memeriksanya; menjalankannya berulang kali pada stack yang sama dalam satu menit dapat menghabiskan anggaran login (burst 10).
-- Benchmark berjalan di mesin pengembang dengan generator beban di mesin yang sama; angka hanya sah untuk membandingkan perubahan pada mesin itu.
-- Temuan: `test.sh` menemukan file RF-021 yang tidak gofmt bersih; round trip database mendominasi latensi (REL-08); log dev mahal (REL-07).
+- Text checks in `e2e.sh` can pass or fail because of meaningless changes in JSON format. The benefit is that the script runs on any machine with Bash and `curl`. The Go golden tests are the stricter check.
+- `e2e.sh` keeps the rate limit on because the M5 part checks it. Running it repeatedly on the same stack within one minute can exhaust the login budget (burst 10).
+- The benchmark runs on the developer machine with the load generator on the same machine. The numbers are valid only for comparing changes on that machine.
+- Findings: `test.sh` found an RF-021 file that was not gofmt clean. Database round trips dominate latency (REL-08). Dev logs are expensive (REL-07).

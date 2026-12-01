@@ -4,7 +4,7 @@ Every script lives in `scripts/` and runs its tools inside throwaway Docker cont
 
 | Script | Purpose | Needs network | Writes |
 |---|---|---|---|
-| [`init-agent-env.sh`](#init-agent-envsh) | Create or complete local secrets in `.env.agent`. | No | `.env.agent` |
+| [`init-dev-env.sh`](#init-dev-envsh) | Create or complete local secrets in `.env.dev`. | No | `.env.dev` |
 | [`generate-postman.sh`](#generate-postmansh) | Generate the Postman collection from the OpenAPI contract, or check it is current. | Only to install pinned tools | `api/postman/` |
 | [`smoke-postman.sh`](#smoke-postmansh) | Run the collection against a running stack. | Only to install pinned tools | Nothing |
 | [`update-swagger-ui.sh`](#update-swagger-uish) | Vendor a pinned, integrity-checked Swagger UI. | Yes (npm registry) | `public/swagger/vendor/` |
@@ -24,13 +24,13 @@ Every script lives in `scripts/` and runs its tools inside throwaway Docker cont
 
 Database work (migrate, seed, reset) goes through Artisan inside the `api` container; see [Artisan](#artisan-database-commands) at the end.
 
-## init-agent-env.sh
+## init-dev-env.sh
 
 ```sh
-./scripts/init-agent-env.sh
+./scripts/init-dev-env.sh
 ```
 
-Creates `.env.agent` from `.env.agent.example` (with `umask 077`) and fills these keys with random values when they are missing or empty:
+Creates `.env.dev` from `.env.dev.example` (with `umask 077`) and fills these keys with random values when they are missing or empty:
 
 | Key | Value | Used by |
 |---|---|---|
@@ -41,7 +41,7 @@ Creates `.env.agent` from `.env.agent.example` (with `umask 077`) and fills thes
 
 - **Safe to re-run.** Existing values are never overwritten: a new `DB_PASSWORD` would lock you out of the existing database volume.
 - **Run it after pulling** changes that add a key (Compose fails with `required variable ... is missing` otherwise).
-- `.env.agent` is git-ignored. To see the demo password: `sed -n 's/^DEMO_USER_PASSWORD=//p' .env.agent`.
+- `.env.dev` is git-ignored. To see the demo password: `sed -n 's/^DEMO_USER_PASSWORD=//p' .env.dev`.
 
 ## generate-postman.sh
 
@@ -55,7 +55,7 @@ Run it after every change to `api/openapi/openapi.yaml`, then commit the regener
 How it works:
 
 1. **Install** (network): `npm ci` from `scripts/postman/package-lock.json` into the Docker volume `riskforge-postman-tools`. npm verifies every package against the lockfile. The step is skipped while the lockfile is unchanged.
-2. **Convert** (no network): `openapi-to-postmanv2` converts the spec in a container started with `--network none` and a read-only filesystem. Only `api/openapi` (read-only), `scripts/postman` (read-only), the tools volume (read-only), and `api/postman` (writable) are mounted; `.env.agent` never is.
+2. **Convert** (no network): `openapi-to-postmanv2` converts the spec in a container started with `--network none` and a read-only filesystem. Only `api/openapi` (read-only), `scripts/postman` (read-only), the tools volume (read-only), and `api/postman` (writable) are mounted; `.env.dev` never is.
 3. **Normalize:** `scripts/postman/normalize.js` removes random ids, sets `{{baseUrl}}`, `{{accessToken}}`, `{{productCode}}`, `{{variableCode}}`, `{{policyId}}`, `{{versionId}}`, `{{decisionId}}`, `{{workflowId}}`, `{{workflowVersionId}}`, `{{approvalRequestId}}`, and sets auth per request from the spec (`noauth` for `security: []`, bearer otherwise). It fails if the collection and the spec disagree on any `(METHOD, path)`.
 
 The output is byte-identical between runs. If `--check` fails right after you regenerated, a schema in the spec is probably missing an `example` (the converter then invents random values); add one.
@@ -146,7 +146,7 @@ The end-to-end check of the whole API over HTTP (it replaces `m4-e2e.sh`, which 
 | M4 | Simulate without side effects, diff and impact, submit, review, quorum and the refusals (wrong tier, twice, stale step, comment required), publish and archive, the next decision on the new version, a rejection, and a rollback by clone. |
 | M5 | The approval history in the audit log (opened, actions, closed), the publication event, the decision history without input or trace, metrics for the admin only, no application data in them, and the analysis rate limit ending in `429` with `Retry-After`. |
 
-With `--project NAME` (a name that starts with `rf-test-` or `rf-live-`) the script creates the stack on `127.0.0.1:$E2E_PORT` (default 3200), migrates and seeds it, runs the checks, runs the Postman collection against it (`smoke-postman.sh`, skip with `--no-smoke`), and removes the project with `down -v` unless `--keep` is given. The first start compiles the app and takes a few minutes. Without `--project` the script changes data in the stack it talks to (a new product, policy versions, decisions, approvals), so never point it at a stack whose data you keep. Logins use `DEMO_USER_PASSWORD` from `.env.agent`, so the stack must have been seeded with the current value. The stack keeps the default rate limits, because section M5 checks them: run the script about once a minute at most against the same stack, or the login budget (burst 10) may run out.
+With `--project NAME` (a name that starts with `rf-test-` or `rf-live-`) the script creates the stack on `127.0.0.1:$E2E_PORT` (default 3200), migrates and seeds it, runs the checks, runs the Postman collection against it (`smoke-postman.sh`, skip with `--no-smoke`), and removes the project with `down -v` unless `--keep` is given. The first start compiles the app and takes a few minutes. Without `--project` the script changes data in the stack it talks to (a new product, policy versions, decisions, approvals), so never point it at a stack whose data you keep. Logins use `DEMO_USER_PASSWORD` from `.env.dev`, so the stack must have been seeded with the current value. The stack keeps the default rate limits, because section M5 checks them: run the script about once a minute at most against the same stack, or the login budget (burst 10) may run out.
 
 ## demo.sh
 ```sh
@@ -187,7 +187,7 @@ The stress test of [STRESS.md](STRESS.md). It starts a disposable project like t
 ./scripts/security-check.sh --project rf-live-sec      # fresh disposable stack on 127.0.0.1:3500 (SEC_PORT)
 API=http://127.0.0.1:3000 ./scripts/security-check.sh  # a stack you started
 ```
-Runs the black-box checks of `scripts/security/probe.js` against a running, seeded API and exits 1 when one fails; the checks are listed in [SECURITY_TESTING.md](SECURITY_TESTING.md). It changes no data but spends the login budget of your address for about a minute. It reads `DEMO_USER_PASSWORD` and `JWT_SECRET` from `.env.agent` (to forge well-signed tokens that must still be refused) and never prints them. It uses the host's Node when it is version 22 or newer, otherwise a pinned Node container that reaches the API through `host.docker.internal`. With `--project` the stack is created, migrated, seeded, and removed like `e2e.sh`; the name must start with `rf-test-` or `rf-live-`.
+Runs the black-box checks of `scripts/security/probe.js` against a running, seeded API and exits 1 when one fails; the checks are listed in [SECURITY_TESTING.md](SECURITY_TESTING.md). It changes no data but spends the login budget of your address for about a minute. It reads `DEMO_USER_PASSWORD` and `JWT_SECRET` from `.env.dev` (to forge well-signed tokens that must still be refused) and never prints them. It uses the host's Node when it is version 22 or newer, otherwise a pinned Node container that reaches the API through `host.docker.internal`. With `--project` the stack is created, migrated, seeded, and removed like `e2e.sh`; the name must start with `rf-test-` or `rf-live-`.
 
 ## ci.sh
 ```sh
@@ -259,16 +259,16 @@ To upgrade: get the new hash with `npm view swagger-ui-dist@<version> dist.integ
 `artisan` wraps `go run . artisan <command>`. Run it inside the `api` container:
 
 ```sh
-docker compose -p rf-dev --env-file .env.agent exec -T api ./artisan migrate          # apply new migrations
-docker compose -p rf-dev --env-file .env.agent exec -T api ./artisan db:seed          # demo users + KTA_DEMO
-docker compose -p rf-dev --env-file .env.agent exec -T api ./artisan migrate:status   # what has run
+docker compose -p rf-dev --env-file .env.dev exec -T api ./artisan migrate          # apply new migrations
+docker compose -p rf-dev --env-file .env.dev exec -T api ./artisan db:seed          # demo users + KTA_DEMO
+docker compose -p rf-dev --env-file .env.dev exec -T api ./artisan migrate:status   # what has run
 ```
 
 Resetting the database:
 
 | Goal | Command |
 |---|---|
-| Empty a test project completely | `docker compose -p rf-test-<x> --env-file .env.agent down -v` |
+| Empty a test project completely | `docker compose -p rf-test-<x> --env-file .env.dev down -v` |
 | Rebuild the `rf-dev` schema, keep the volume | `./artisan migrate:reset && ./artisan migrate && ./artisan db:seed` (in the container) |
 
 **Do not use `./artisan migrate:fresh`.** It only drops tables in the `public` schema, so the migrations then fail with `relation "roles" already exists` while still printing "success", leaving a half-built database. RiskForge keeps each module in its own PostgreSQL schema (`identity`, `catalog`, ...); `migrate:reset` runs every migration's `Down()` in reverse and handles that correctly. Both reset paths delete data.

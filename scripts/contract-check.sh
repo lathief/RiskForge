@@ -42,7 +42,7 @@ step "Postman collection: regenerate from scratch and compare bytes"
 
 if [ "$TESTS" = 1 ]; then
   step "contract tests in a disposable database ($PROJECT)"
-  compose() { docker compose -p "$PROJECT" --env-file .env.agent "$@"; }
+  compose() { docker compose -p "$PROJECT" --env-file .env.dev "$@"; }
   trap 'compose down -v --remove-orphans >/dev/null 2>&1 || true' EXIT
   compose up -d db >/dev/null
   compose run --rm --no-deps -T api ./artisan migrate | tail -1

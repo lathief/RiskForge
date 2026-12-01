@@ -82,7 +82,7 @@ func (r *M20261125000001CreatePolicyTestCasesTable) Up() error {
 }
 
 // Down Reverse the migrations. Plain DROP (no CASCADE) keeps rollback explicit. Rolling back
-// deletes every test case (see AGENT_RUNBOOK.md).
+// deletes every test case (see docs/DEVELOPMENT.md).
 func (r *M20261125000001CreatePolicyTestCasesTable) Down() error {
 	for _, stmt := range []string{
 		`DROP TABLE IF EXISTS policy.test_cases`,

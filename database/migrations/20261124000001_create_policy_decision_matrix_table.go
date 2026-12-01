@@ -72,7 +72,7 @@ func (r *M20261124000001CreatePolicyDecisionMatrixTable) Up() error {
 }
 
 // Down Reverse the migrations. Plain DROP (no CASCADE) keeps rollback explicit. Rolling back
-// deletes every decision matrix (see AGENT_RUNBOOK.md).
+// deletes every decision matrix (see docs/DEVELOPMENT.md).
 func (r *M20261124000001CreatePolicyDecisionMatrixTable) Down() error {
 	for _, stmt := range []string{
 		`DROP TABLE IF EXISTS policy.decision_matrix_rows`,
