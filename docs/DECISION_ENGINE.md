@@ -1,6 +1,6 @@
 # Decision engine
 
-> **Status: Implemented (milestone 3).** The evaluation core is implemented as pure functions (feature builder RF-011, RAC RF-012, scorecard, matrix, precedence, and golden test execution RF-013); the Decision API is implemented (RF-014: `POST /decisions/evaluate`), with durable decisions and idempotency (RF-015: `Idempotency-Key`, `GET /decisions/{decision_id}`) and the compiled policy cache (RF-016). The policy simulator (RF-017, `POST /policy-versions/{version_id}/simulate`) runs this same core on a draft or any version and stores nothing; publishing (RF-018 to RF-020) is still to come in milestone 4. This page is the engineering specification for milestone M3 (RF-011 to RF-016), distilled from `SYSTEM_DESIGN.md` sections 8, 10, 12, and 20. The configuration side is implemented and marked where it applies: RAC expressions are checked by `app/modules/ruleengine` (RF-007), scorecard bins and matrix rows are validated (RF-008, RF-009), and golden test cases are stored and checked statically (RF-010).
+> **Status: Implemented (milestone 3).** The evaluation core is implemented as pure functions (feature builder RF-011, RAC RF-012, scorecard, matrix, precedence, and golden test execution RF-013); the Decision API is implemented (RF-014: `POST /decisions/evaluate`), with durable decisions and idempotency (RF-015: `Idempotency-Key`, `GET /decisions/{decision_id}`) and the compiled policy cache (RF-016). The policy simulator (RF-017, `POST /policy-versions/{version_id}/simulate`) runs this same core on a draft or any version and stores nothing; publishing goes through an approval request (RF-018 to RF-020, milestone 4). This page is the engineering specification for milestone M3 (RF-011 to RF-016), distilled from `SYSTEM_DESIGN.md` sections 8, 10, 12, and 20. The configuration side is implemented and marked where it applies: RAC expressions are checked by `app/modules/ruleengine` (RF-007), scorecard bins and matrix rows are validated (RF-008, RF-009), and golden test cases are stored and checked statically (RF-010).
 
 The engine turns one loan application plus one immutable policy version into one decision and a complete trace. It is the part of RiskForge that is not CRUD: correctness, determinism, and explainability matter more than speed.
 
@@ -10,8 +10,8 @@ The engine turns one loan application plus one immutable policy version into one
 |---|---|
 | **Pure** | `ruleengine` takes typed facts and a compiled policy and returns a result. No HTTP, SQL, clock, randomness, or network. The simulator and the live API call the same code. |
 | **Deterministic** | Same input + same policy version = same output, byte for byte. Rules run in a declared order; decimal maths with explicit scale; no floating point for money. |
-| **Compiled before activation** | Expressions (`expr-lang/expr`) are parsed and type-checked when a policy is validated. A policy that fails to compile can never become active. Runtime executes only precompiled programs. |
-| **Sandboxed** | Expressions see an allowlist of variables and functions. No I/O, no database access, no arbitrary code. |
+| **Compiled before activation** | Expressions (`expr-lang/expr`) are parsed and type-checked when a policy is validated. A policy that fails to compile can never become active. At runtime the compiled rules run as Go closures over exact fractions (`big.Rat`), not on the `expr` virtual machine. |
+| **Sandboxed** | Expressions see an allowlist of dictionary variables and no functions; a list literal is allowed only after `in`. No I/O, no database access, no arbitrary code. |
 | **Explainable** | Every evaluated rule, selected bin, score contribution, and the policy version and checksum are part of the result and stored with the run. |
 | **Errors are not decisions** | A technical failure never becomes `REJECT`. |
 
@@ -68,7 +68,7 @@ Derived values and their formula version are written to the trace so a run can b
 | The applicant sends `dsr_ratio` or `net_disposable_income` | `InputError` `derived_not_allowed` |
 | A derived variable has no formula, or a formula input is missing, optional, derived, or not numeric | `ErrFeatureConfiguration` (a policy configuration fault, not the caller's) |
 
-The formulas are code with a version, not database rows (ADR 0012). `domain.BuildFacts` wraps the builder and turns the result into the facts the RAC evaluator reads (RF-012). The scorecard and matrix (RF-013) and the Decision API (RF-014) are the other callers still to come. Limits are listed in [M3_NOTES.md](M3_NOTES.md).
+The formulas are code with a version, not database rows (ADR 0012). `domain.BuildFacts` wraps the builder and turns the result into the facts the RAC evaluator reads (RF-012). The scorecard and matrix (RF-013), the Decision API (RF-014), and the simulator (RF-017) use the same facts. Limits are listed in [M3_NOTES.md](M3_NOTES.md).
 
 ### 3. RAC (Risk Acceptance Criteria)
 
@@ -98,7 +98,7 @@ Each rule has a `rule_code`, a boolean expression that must hold to pass, an act
 | Missing or mistyped fact, division by zero, non-boolean result | `EvaluationError` (`EVALUATION_ERROR`), no outcome, the finished rules kept in `Partial`. Never a `REJECT` |
 | A rule that does not compile | `CompileError` (`POLICY_CONFIGURATION_ERROR`) |
 
-`dictionary/domain.BuildFacts` produces the facts (validated input, features, optional variables as `nil`). The decision pipeline that calls all this is RF-014; scoring and precedence are RF-013. Details: ADR 0013 and [M3_NOTES.md](M3_NOTES.md).
+`dictionary/domain.BuildFacts` produces the facts (validated input, features, optional variables as `nil`). Details: ADR 0013 and [M3_NOTES.md](M3_NOTES.md).
 
 ### 4. Scorecard
 
@@ -108,14 +108,14 @@ Each rule has a `rule_code`, a boolean expression that must hold to pass, an act
 |---|---|---|
 | (base) | | 350.00 |
 | `age_group` | 25 to 45 years | +85.00 |
-| `dsr_ratio` | up to 0.30 | +150.00 |
+| `dsr_ratio` | below 0.30 (`[0, 0.30)`) | +150.00 |
 | `employment_tenure` | 24 months or more | +100.00 |
 
 - Exactly **one** bin matches per characteristic. Bins use half-open intervals `[min, max)`, with the last upper bound documented.
 - Zero or several matching bins is a `POLICY_CONFIGURATION_ERROR`. Pre-publish validation rejects overlapping bins and gaps, so this should never happen in production.
-- Points are `NUMERIC(12,2)` with deterministic rounding.
+- Points are two-decimal strings added with exact decimal arithmetic, so no rounding happens.
 
-**Managing the scorecard (implemented, RF-008).** An analyst edits the scorecard of a draft with `GET`, `PUT`, and `DELETE /api/v1/policy-versions/{version_id}/scorecard`. Saving checks that the bins of every characteristic are listed in ascending order, meet edge to edge, and cover the whole valid range of the dictionary variable, so every application that passes input validation selects exactly one bin; zero or several matches cannot happen in a version that saved and submitted successfully. Points have two decimals and are added with exact decimal arithmetic, so no rounding happens at all: the total of two-decimal points is itself exact to two decimals. A characteristic may give explicit `missing_points` for an optional variable that is absent. The response shows `score_range`, the lowest and highest total the scorecard can produce. Nothing is scored yet: bin selection at decision time arrives with RF-013.
+**Managing the scorecard (implemented, RF-008).** An analyst edits the scorecard of a draft with `GET`, `PUT`, and `DELETE /api/v1/policy-versions/{version_id}/scorecard`. Saving checks that the bins of every characteristic are listed in ascending order, meet edge to edge, and cover the whole valid range of the dictionary variable, so every application that passes input validation selects exactly one bin; zero or several matches cannot happen in a version that saved and submitted successfully. Points have two decimals and are added with exact decimal arithmetic, so no rounding happens at all: the total of two-decimal points is itself exact to two decimals. A characteristic may give explicit `missing_points` for an optional variable that is absent. The response shows `score_range`, the lowest and highest total the scorecard can produce.
 
 ### 5. Decision matrix
 
@@ -129,7 +129,7 @@ Maps the total score to a grade and a decision. Supported domain `0` to `900` in
 
 `901` is an exclusive bound so a score of 900 is included. The grades follow the design's illustrative dataset (`SYSTEM_DESIGN.md` 20.3), which uses three bands and skips C; a real policy defines its own bands. Ranges must be complete and non-overlapping; no matching row is a configuration error, **never a default APPROVE**.
 
-**Managing the matrix (implemented, RF-009).** An analyst edits the matrix of a draft with `GET`, `PUT`, and `DELETE /api/v1/policy-versions/{version_id}/decision-matrix`. Rows follow the same `[min, max)` rule as scorecard bins and must be ascending and edge to edge. The supported score domain is the scorecard's own `score_range` (lowest to highest total it can produce), and when the draft has a scorecard the rows must cover it; submit checks this again, because the scorecard can change after the matrix. A version that saved and submitted therefore cannot produce a score without a row. Lookup and precedence at decision time arrive with RF-013.
+**Managing the matrix (implemented, RF-009).** An analyst edits the matrix of a draft with `GET`, `PUT`, and `DELETE /api/v1/policy-versions/{version_id}/decision-matrix`. Rows follow the same `[min, max)` rule as scorecard bins and must be ascending and edge to edge. The supported score domain is the scorecard's own `score_range` (lowest to highest total it can produce), and when the draft has a scorecard the rows must cover it; submit checks this again, because the scorecard can change after the matrix. A version that saved and submitted therefore cannot produce a score without a row.
 
 ### 6. Precedence
 
@@ -189,7 +189,7 @@ Error responses never carry a decision. The cause of a `500` is in `error.log`, 
 
 **Stored once per key (RF-015).** The decision is stored with a `decision_id` and replayed for a repeated `Idempotency-Key`; see "Idempotency and persistence" below.
 
-**How a policy becomes active.** Publishing needs the approval workflow (M4). Until then, `./artisan db:seed` runs `DemoActivePolicySeeder` in local and testing environments: it submits the complete demo draft through the normal policy service and binds it as active in one transaction. See ADR 0015. A database whose first demo draft is not complete (an old `rf-dev`) is left alone, and `evaluate` answers `409` there.
+**How a policy becomes active.** A version is published when the last approver approves its approval request (M4, RF-020), which also writes the audit event. As a shortcut for local and testing environments, `./artisan db:seed` runs `DemoActivePolicySeeder`: it submits the complete demo draft through the normal policy service and binds it as active in one transaction, without an approval request or audit event. See ADR 0015. A database whose first demo draft is not complete (an old `rf-dev`) is left alone, and `evaluate` answers `409` there.
 
 ## Worked runs
 
@@ -203,7 +203,9 @@ Error responses never carry a decision. The cause of a `500` is in `error.log`, 
 
 Scores for other bins depend on the full scorecard defined in RF-008; only the bins above are fixed by the design.
 
-## Result shape (target contract)
+## Result shape (simplified sketch)
+
+The real response has more fields (`policy_version` is an object with `id`, `number` and `checksum`, plus `derived_features`, `rac_not_evaluated`, `matrix`, `created_at`); see [API_EXAMPLES.md](API_EXAMPLES.md) for a full one.
 
 ```json
 {
@@ -225,21 +227,21 @@ Scores for other bins depend on the full scorecard defined in RF-008; only the b
 }
 ```
 
-Scores and points are decimal strings. `status` is the processing state (`COMPLETED`, `FAILED`); `final_decision` is the business result.
+Scores and points are decimal strings. `status` is the processing state (always `COMPLETED` for a stored run); `final_decision` is the business result.
 
 ## Business results versus errors
 
 | Category | Values | Meaning |
 |---|---|---|
 | Business result | `APPROVE`, `REFER`, `REJECT` | The policy was evaluated successfully. |
-| Processing state | `RECEIVED`, `COMPLETED`, `FAILED` | Internal lifecycle of a run. |
+| Processing state | `COMPLETED` | A stored run is always `COMPLETED` (a database `CHECK`); a request that fails is rolled back and stores nothing. |
 | Errors | `INPUT_VALIDATION_ERROR`, `POLICY_NOT_ACTIVE`, `POLICY_CONFIGURATION_ERROR`, `EVALUATION_ERROR`, `IDEMPOTENCY_CONFLICT`, `FORBIDDEN`, `RATE_LIMITED` (`429`), `SERVICE_BUSY` (`503`, retriable) | No valid business decision was produced. |
 
 A PostgreSQL failure, parser error, timeout, or bug is an error response, never `REJECT`: otherwise an outage becomes a wrong credit decision about a person.
 
 ## Idempotency and persistence
 
-- The key is scoped to `(api_client_id, idempotency_key)`, and the request payload hash is stored with it.
+- The key is scoped to `(client_id, idempotency_key)` (today the calling user), and the request payload hash is stored with it.
 - Same key + same payload: the stored decision is returned without re-evaluating.
 - Same key + different payload: `409 IDEMPOTENCY_CONFLICT`.
 - A duplicate arriving while the first is in flight waits briefly or gets a retriable conflict. There are never two runs for one key.
@@ -255,7 +257,7 @@ A PostgreSQL failure, parser error, timeout, or bug is an error response, never 
 | Duplicate while the first is still running | Waits for the first for at most 2 seconds (`lock_timeout` on the claim) and returns its decision; after that the answer is `503 SERVICE_BUSY` with `Retry-After: 1`, nothing is stored, and a retry with the same key returns the stored decision. Never a second run |
 | Any request that gives no decision (422, 404, 409, 500) | Rolled back with its key. The key stays free, so a corrected retry is evaluated |
 
-The key belongs to the calling user (there are no API clients yet). `GET /decisions/{decision_id}` returns a stored decision as it was returned: the consumer reads its own, an auditor reads all, anyone else gets `404 DECISION_NOT_FOUND`. Details: ADR 0016 and [M3_NOTES.md](M3_NOTES.md).
+The key belongs to the calling user (there are no API clients yet). `GET /decisions/{decision_id}` returns a stored decision as it was returned: the consumer reads its own and an auditor reads all; another client's decision is `404 DECISION_NOT_FOUND`, and a role without `decision:read` gets `403 FORBIDDEN`. Details: ADR 0016 and [M3_NOTES.md](M3_NOTES.md).
 
 ## Compiled policy cache
 

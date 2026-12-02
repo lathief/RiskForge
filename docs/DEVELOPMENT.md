@@ -263,8 +263,8 @@ In Git Bash on Windows, run it with `MSYS_NO_PATHCONV=1` and replace `$PWD` with
 - The request metric is counted in `ActivityLog.finish`; the decision metric in `DecisionController.Evaluate` (a failure has its own outcome and is never `REJECT`); the approval and publish metrics in `ApprovalRequestController.Act`; the cache metrics in `routes/metrics.go`. A test that asserts a counter reads the value before and after (`metrics.DecisionRequests.Value("APPROVE")`), because the registry is shared by the whole process.
 - Rate limit: `middleware.NewRateLimit(limiter, key)` is placed after `authenticate` and before `NewRequirePermission` (login: `ByIP` without `authenticate`). Three limiters in `routes/limiters.go` (`Login`, `Decision`, `Analysis`), configured by `RATE_LIMIT_*` (`config/ratelimit.go`, `.env.example`). A new route that compiles or evaluates a policy for one user must use `Analysis` or `Decision`. Add `429` to OpenAPI for that route.
 - The test suites turn the limiters off (`tests/test_case.go`). A limit test uses `s.limitTo(routes.Limiters.X, perMinute, burst)` (`tests/feature/rate_limit_test.go`), which turns the limiter on and restores it through `T().Cleanup`. Do not call `ratelimit.SetEnabled(true)` without restoring it.
-- On a live stack, the default login limit (burst 10) can be tried with consecutive wrong logins: after the burst of 10, plus the tokens refilled during the bcrypt checks (about 14 attempts at cost 12), one attempt is answered with `429` and `Retry-After`. `compose.yaml` passes through only `RATE_LIMIT_ENABLED`; `RATE_LIMIT_*_PER_MIN` and `RATE_LIMIT_*_BURST` are not passed yet, so add them to `environment` if you want to change them in the Compose stack.
-- The idempotency claim uses `SET LOCAL lock_timeout = 2000` (`DecisionRepository.WithLockTimeout`); a duplicate that waits longer is answered with `503 SERVICE_BUSY`. Do not move the claim out of the use case transaction. The test for that limit (`TestADuplicateThatWaitsTooLongAnswersServiceBusy`) holds the lock in an open transaction and takes about 2 seconds.
+- On a live stack, the default login limit (burst 10) can be tried with consecutive wrong logins: after the burst of 10, plus the tokens refilled during the bcrypt checks (about 14 attempts at cost 12), one attempt is answered with `429` and `Retry-After`. `compose.yaml` passes through `RATE_LIMIT_ENABLED`, `LOG_FILES`, `LOG_HTTP_BODIES`, `LOG_MAX_FILE_MB`, `LOG_MAX_FILES`, `HTTP_MAX_IN_FLIGHT`, `SHUTDOWN_DRAIN_MS`, `HTTP_PROXY_HEADER`, `HTTP_TRUSTED_PROXIES`, `DOCS_ENABLED`, `DB_SSLMODE`, `DB_MAX_OPEN_CONNS`, `DB_MAX_IDLE_CONNS`, `DB_STATEMENT_TIMEOUT_MS` and `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS`; `RATE_LIMIT_*_PER_MIN` and `RATE_LIMIT_*_BURST` are not passed yet, so add them to `environment` if you want to change them in the Compose stack. In Compose, `LOG_HTTP_BODIES` and `DOCS_ENABLED` default to `true` for development; the code defaults are `false`.
+- The idempotency claim uses `SET LOCAL lock_timeout = 2000` (`DecisionRepository.WithLockTimeout`) and resets it with `SET LOCAL lock_timeout TO DEFAULT` once the claim returns, so the rest of the transaction keeps the normal timeout; a duplicate that waits longer is answered with `503 SERVICE_BUSY`. Do not move the claim out of the use case transaction. The test for that limit (`TestADuplicateThatWaitsTooLongAnswersServiceBusy`) holds the lock in an open transaction and takes about 2 seconds.
 - Security headers are set by `SecurityHeaders` for all application responses; `middleware.SecurityHeaderValues` is the list, and a handler may replace them (Swagger UI). A new route or response does not need to set them itself.
 - The new permission `metrics:read` is in `identity/domain/permission.go`; `TestOnlyTheAdminReadsMetrics` guards that only the admin has it. The Postman smoke run uses the auditor, so `/metrics` is expected to return `403` in `scripts/postman/smoke-check.js`.
 - Tests: `app/platform/metrics/registry_test.go`, `app/platform/ratelimit/limiter_test.go`, `app/support/config_validator_test.go`, `app/modules/identity/domain/permission_test.go`, `tests/feature/observability_test.go`, `tests/feature/rate_limit_test.go`. Decision: `docs/adr/0024-observability-and-rate-limits.md`; notes: `docs/M5_NOTES.md`.
@@ -361,3 +361,22 @@ One backlog ticket = one branch, created from `main`, in the format `feature/<TI
 - If `go: go.mod requires go >= 1.26.11` appears, the `golang:1.26-bookworm` image on your machine is still an old version (the official image uses `GOTOOLCHAIN=local`): run `docker pull golang:1.26-bookworm`.
 - `go.mod` uses Go 1.26.11 and the module path `github.com/lathief/RiskForge` (see `docs/adr/0029-go-1-26-and-module-path.md`, which supersedes ADR 0001). Application package imports are written `github.com/lathief/RiskForge/app/...`.
 - On Windows, set `git config core.autocrlf` to `input` or make sure `artisan` and `scripts/*.sh` end in LF. `.gitattributes` already forces LF for those files on a fresh checkout.
+
+## Tagging milestones and deleting merged branches (ADR 0030, decision 5)
+
+Run by the repository owner, because it changes the shared remote. Tags first, so every milestone stays reachable by name:
+
+```sh
+git fetch --prune origin
+for t in "m1 5bf6748" "m2 a3bd3fc" "m3 61e8b3d" "m4 ebb85b4" "m5 fdd3354" "ops caa6115"; do
+  set -- $t; git tag -a "$1" "$2" -m "Milestone $1 merged to main"
+done
+git push origin m1 m2 m3 m4 m5 ops
+# Only branches whose every commit is already in main; Dependabot branches are left alone.
+for b in $(git branch -r --merged origin/main | sed 's#^ *origin/##' | grep -vE '^(HEAD|main)|dependabot/'); do
+  git push origin --delete "$b"
+done
+git branch --merged main | grep -vE '^\*|^ *main$' | xargs -r git branch -d
+```
+
+`git branch -d` refuses a branch that is not merged, so the last line cannot drop unmerged work.

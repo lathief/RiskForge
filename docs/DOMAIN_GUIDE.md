@@ -59,7 +59,7 @@ From `SYSTEM_DESIGN.md` section 20:
 
 1. **Derived feature:** DSR = 2,500,000 / 12,000,000 = 0.2083 (ratio, not percent).
 2. **RAC:** age ≥ 21 passes, not blacklisted passes, `slik_max_kol` ≤ 2 passes. No reject, no refer flag.
-3. **Scorecard:** base 350 + age 25-45 (85) + DSR ≤ 0.30 (150) + tenure ≥ 24 months (100) = **685**.
+3. **Scorecard:** base 350 + age 25-45 (85) + DSR < 0.30 (150) + tenure ≥ 24 months (100) = **685**.
 4. **Matrix:** `[650, 901)` gives grade **A**, **APPROVE**.
 
 If the same applicant had `slik_max_kol = 3`, the soft RAC rule `RAC_SLIK` would set the refer flag and the final decision would be **REFER** even with a score of 685. If `age_years = 19`, the hard rule `RAC_MIN_AGE` would end evaluation with **REJECT** and reason `AGE_BELOW_MINIMUM`.

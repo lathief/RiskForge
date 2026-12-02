@@ -22,7 +22,7 @@ LOANAPP=$(token demo_loan_application)
 
 - **Auth:** `Authorization: Bearer <access_token>` on everything under `/api/v1` except login.
 - **Correlation:** send `X-Request-ID` (8-64 characters of `A-Z a-z 0-9 . _ -`) and it is echoed back and written to every log line of the request. Otherwise the server generates one.
-- **Application errors** use one envelope, with field-level `details` for validation. Two exceptions: `408` and `413` are plain text written by the HTTP driver, and a failing `/health/ready` returns `{"status":"unavailable"}`.
+- **Application errors** use one envelope, with field-level `details` for validation. Two exceptions: `408` and `413` are plain text written by the HTTP driver, and a failing `/health/ready` returns `{"status":"unavailable"}` (or `{"status":"draining"}` after SIGTERM).
 
 ```json
 {"error":{"code":"INPUT_VALIDATION_ERROR","message":"invalid product","details":[{"field":"code","issue":"invalid_format"}]},"request_id":"729a2235c61409681f87002bd9a8f1f5"}
@@ -53,7 +53,7 @@ X-Request-Id: doc-live-000001
 {"status":"ok"}
 ```
 
-`GET /health/ready` returns the same body when PostgreSQL answers, and `503 {"status":"unavailable"}` when it does not. The cause is never disclosed.
+`GET /health/ready` returns the same body when PostgreSQL answers, and `503 {"status":"unavailable"}` when it does not. After SIGTERM it returns `503 {"status":"draining"}` while the server drains (OPS-03). The cause is never disclosed.
 
 ## Authentication
 
@@ -237,7 +237,7 @@ curl -s "$B/api/v1/dictionary/variables?schema_version=9" -H "Authorization: Bea
 This returns `loan_tenor_months` with `"max_value":"60","version":1`, and `meta.schema_version` is 9. A role without `dictionary:write` (approver, auditor) gets `403 FORBIDDEN` on writes.
 ## Policies
 Read (`policy:read`): `RISK_ANALYST`, `RISK_APPROVER`, `AUDITOR`. Write (`policy:write`) and submit (`policy:submit`): `RISK_ANALYST` only. The `ADMIN` has no policy access at all (`403` even for reads), and the Loan Application has none either.
-A **policy** is the package for one product and scope (scope defaults to `DEFAULT`). It has numbered **versions**. A new version is a `DRAFT`; submitting it freezes it. Seed data (`./artisan db:seed`) opens the `KTA_DEMO` policy with draft version 1, filled with the demo RAC rules, scorecard, decision matrix, and six test cases, so it passes validation; it is never submitted or activated by seeding.
+A **policy** is the package for one product and scope (scope defaults to `DEFAULT`). It has numbered **versions**. A new version is a `DRAFT`; submitting it freezes it. Seed data (`./artisan db:seed`) opens the `KTA_DEMO` policy with draft version 1, filled with the demo RAC rules, scorecard, decision matrix, and six test cases, so it passes validation. In local and testing, seeding also submits version 1 and makes it active (`DemoActivePolicySeeder`, a development shortcut without an approval request).
 ```sh
 AUDITOR=$(token demo_auditor)
 POLICY=$(curl -s "$B/api/v1/policies?per_page=1" -H "Authorization: Bearer $AUDITOR" | sed -n 's/.*"data":\[{"id":"\([^"]*\)".*/\1/p')
@@ -292,7 +292,7 @@ HTTP/1.1 409 Conflict
 The example above was captured before RF-019. Since RF-019 the submit also opens an **approval request** in the same transaction and the response adds `approval_request` (see [Approval requests](#approval-requests)); a product and scope without an approval workflow answer `409 APPROVAL_WORKFLOW_NOT_CONFIGURED` and the draft stays a DRAFT. To revise a pending or rejected version, clone it.
 ## RAC rules
 Read (`policy:read`): `RISK_ANALYST`, `RISK_APPROVER`, `AUDITOR`. Write (`policy:write`): `RISK_ANALYST` only. The `ADMIN` and the Loan Application have no access.
-A RAC rule has a `rule_code`, a `reason_code`, an `expression`, an `action`, and an optional `description`. The **expression is the condition an applicant must meet to pass the rule**. If it is false, `action` applies: `REJECT` ends the evaluation with a rejection, `REFER` sends the application to manual review and scoring continues. The order of the rules in the list is the order they run in. Rules are checked when you save them, not run (evaluation arrives with RF-012).
+A RAC rule has a `rule_code`, a `reason_code`, an `expression`, an `action`, and an optional `description`. The **expression is the condition an applicant must meet to pass the rule**. If it is false, `action` applies: `REJECT` ends the evaluation with a rejection, `REFER` sends the application to manual review and scoring continues. The order of the rules in the list is the order they run in. Rules are checked when you save them; they run in decisions, simulations, and the golden tests of validate and submit.
 ```sh
 VERSION=<id of a draft version>      # for example the id returned by the clone call above
 ```
@@ -333,7 +333,7 @@ HTTP/1.1 422 Unprocessable Entity
 The draft stays a `DRAFT`; fix it and submit again.
 ## Scorecard
 Read (`policy:read`): `RISK_ANALYST`, `RISK_APPROVER`, `AUDITOR`. Write (`policy:write`): `RISK_ANALYST` only. The `ADMIN` and the Loan Application have no access.
-A scorecard turns an application into a number: `total_score = base_score + the points of the one bin each characteristic selects`. A **characteristic** scores one numeric dictionary variable, and its **bins** split that variable's range into intervals that each give a number of points. The scorecard is checked when you save it, not run (scoring arrives with RF-013).
+A scorecard turns an application into a number: `total_score = base_score + the points of the one bin each characteristic selects`. A **characteristic** scores one numeric dictionary variable, and its **bins** split that variable's range into intervals that each give a number of points. The scorecard is checked when you save it; it runs in decisions, simulations, and the golden tests of validate and submit.
 ### Read
 ```sh
 curl -s $B/api/v1/policy-versions/$VERSION/scorecard -H "Authorization: Bearer $AUDITOR"
@@ -382,7 +382,7 @@ Submit checks the scorecard again, together with the RAC rules, and refuses the 
 ```
 ## Decision matrix
 Read (`policy:read`): `RISK_ANALYST`, `RISK_APPROVER`, `AUDITOR`. Write (`policy:write`): `RISK_ANALYST` only. The `ADMIN` and the Loan Application have no access.
-The decision matrix turns the total score into a risk **grade** and a **decision** (`APPROVE`, `REFER`, or `REJECT`). Each row is a score interval. The matrix is checked when you save it, not run (lookup at decision time arrives with RF-013).
+The decision matrix turns the total score into a risk **grade** and a **decision** (`APPROVE`, `REFER`, or `REJECT`). Each row is a score interval. The matrix is checked when you save it; it runs in decisions, simulations, and the golden tests of validate and submit.
 ### Read
 ```sh
 curl -s $B/api/v1/policy-versions/$VERSION/decision-matrix -H "Authorization: Bearer $AUDITOR"
@@ -480,7 +480,7 @@ HTTP/1.1 422 Unprocessable Entity
 The snapshot of a version submitted since RF-010 has `"format":2` and holds the test cases under `test_cases`.
 ## Decisions
 
-`POST /api/v1/decisions/evaluate` evaluates one application against the **active** policy of its product (RF-014). It needs `decision:evaluate`, which only the API consumer (`demo_loan_application`) has. Run `./artisan db:seed` first: in local and testing it activates the demo policy of `KTA_DEMO` (a development shortcut; real publishing arrives with M4). The `Idempotency-Key` header is **required** (RF-015): the decision is stored once per key, and a retry with the same key and request returns the stored decision instead of evaluating again.
+`POST /api/v1/decisions/evaluate` evaluates one application against the **active** policy of its product (RF-014). It needs `decision:evaluate`, which only the API consumer (`demo_loan_application`) has. Run `./artisan db:seed` first: in local and testing it activates the demo policy of `KTA_DEMO` (a development shortcut; real publishing goes through an approval request, see "Approval requests"). The `Idempotency-Key` header is **required** (RF-015): the decision is stored once per key, and a retry with the same key and request returns the stored decision instead of evaluating again.
 
 Money and ratios are **decimal strings**; integers are JSON numbers.
 ```sh
@@ -541,12 +541,9 @@ The login above, sent with `X-Request-ID: doc-login-00001`, produced this `stora
 }
 ```
 
-and two `query.log` entries for the same `requestID` (argument values are never logged):
+`requestBody` is in the entry only because Compose sets `LOG_HTTP_BODIES=true` for development; the code default is `false`, and it is refused outside local and testing.
 
-```json
-{"type":"query","module":"identity","requestID":"doc-login-00001","kind":"select","sql":"SELECT id::text AS id, username, password_hash, active FROM identity.users WHERE lower(username) = lower($1) LIMIT 1","args":1,"rows":1,"durationMs":14.771,"slow":false,"inTransaction":false}
-{"type":"query","module":"identity","requestID":"doc-login-00001","kind":"select","sql":"SELECT role_code FROM identity.user_roles WHERE user_id = $1::uuid ORDER BY role_code","args":1,"rows":1,"durationMs":8.655,"slow":false,"inTransaction":false}
-```
+The same `requestID` has one `query.log` entry (`"kind":"select"`, `"args":1`, `"rows":1`): the `selectUser` statement of `app/modules/identity/infrastructure/user_repository.go`, which loads the user, its roles and its approval scopes in one query (OPS-04). Argument values are never logged.
 
 Most of the 334 ms is the deliberate bcrypt cost.
 

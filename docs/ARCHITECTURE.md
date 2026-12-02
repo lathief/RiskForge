@@ -15,16 +15,24 @@ flowchart TD
         API --> AUTH[Authentication and RBAC]
         AUTH --> IDENTITY[identity module]
         API --> CATALOG[catalog module]
+        API --> DICTIONARY[dictionary module]
         API --> POLICY[policy module - M2, diff RF-021]
         API --> ENGINE[decision + ruleengine + simulation - M3, RF-017]
         API --> APPROVAL[approval module - workflows RF-018, requests RF-019, atomic publish RF-020]
+        POLICY --> CATALOG
+        POLICY --> DICTIONARY
+        ENGINE --> POLICY
+        ENGINE --> DICTIONARY
         APPROVAL --> POLICY
+        APPROVAL --> CATALOG
+        APPROVAL --> IDENTITY
         APPROVAL --> AUDIT[audit module - event log RF-020, search RF-022]
-        PLATFORM[platform: transactions, structured logging, metrics, rate limit]
+        PLATFORM[platform: transactions, structured logging, metrics, rate limit, drain]
     end
 
     IDENTITY --> PLATFORM
     CATALOG --> PLATFORM
+    DICTIONARY --> PLATFORM
     POLICY --> PLATFORM
     ENGINE --> PLATFORM
     APPROVAL --> PLATFORM
@@ -33,7 +41,7 @@ flowchart TD
     PLATFORM --> LOGS[[storage/logs: activity, error, lifetime, query]]
 ```
 
-All modules in the diagram exist. `GET /metrics` and the rate limits (RF-023) belong to the HTTP layer and the platform box.
+All modules in the diagram exist; an arrow between modules means a Go import (`ruleengine` is used by `policy` and `decision`, and `simulation` uses `decision` and `policy`). `GET /metrics` and the rate limits (RF-023) belong to the HTTP layer and the platform box.
 
 ## Modules
 
@@ -48,9 +56,9 @@ All modules in the diagram exist. `GET /metrics` and the rate limits (RF-023) be
 | `simulation` | Policy simulator: evaluates one applicant against any version with the Decision API's evaluation core (`decision/infrastructure.NewEvaluablePolicy`) and stores nothing. No tables. | `POST /policy-versions/{version_id}/simulate` implemented (RF-017) | `app/modules/simulation` |
 | `approval` | Approval workflow configuration (one workflow per product and policy scope, append-only versions of sequential steps with role, scope, quorum) and approval requests: submit opens a request pinned to the policy checksum and workflow version; the state machine records approver actions on the active step. Calls the policy module through a port. | Workflow configuration (RF-018) and state machine (RF-019) implemented, schema `approval`: `workflow_definitions`, `workflow_versions`, `workflow_steps`, `requests`, `actions`; the last approval publishes the version in the same transaction (RF-020); the review endpoint returns the policy diff (RF-021) | `app/modules/approval` |
 | `audit` | Append-only domain event log (`audit.events`): who, when, action, entity, identifiers only | Event log written in the same transaction as the change: publication (RF-020, `POLICY_VERSION_PUBLISHED`) and workflow configuration (`APPROVAL_WORKFLOW_CREATED`, `APPROVAL_WORKFLOW_VERSION_CREATED`, M4 review), and the approval history (`APPROVAL_REQUEST_OPENED`, `APPROVAL_ACTION_RECORDED`, `APPROVAL_REQUEST_CLOSED`, RF-022); `GET /audit/events` searches it, and `GET /audit/decisions` lists stored decisions through the decision module (RF-022) | `app/modules/audit` |
-| `platform` | Transaction manager, query logging, structured logs, metrics registry (`GET /metrics`), token bucket rate limiter | Implemented (metrics and rate limit in RF-023) | `app/platform` |
+| `platform` | Transaction manager, query logging, structured logs, metrics registry (`GET /metrics`), token bucket rate limiter, shutdown drain (`lifecycle`, with `main healthcheck`) | Implemented (metrics and rate limit in RF-023, drain in OPS-03) | `app/platform` |
 
-Each PostgreSQL schema belongs to one module (`identity`, `catalog`, `dictionary`, `policy`, `approval`, `decision`, `audit`). A module never queries another module's tables; cross-module calls go through application interfaces.
+Each PostgreSQL schema belongs to one module (`identity`, `catalog`, `dictionary`, `policy`, `approval`, `decision`, `audit`), and only that module writes to it. Cross-module calls go through application interfaces, with one exception: some read-only queries join another module's table for display or filtering (`catalog.products` in the policy and approval repositories, the policy tables in the decision history, `identity.users` in the audit search, and the approval triggers that read `policy.policy_versions`).
 
 ## Layers and dependency direction
 
@@ -71,7 +79,7 @@ Rules that keep the boundaries honest:
 - `domain/` and `application/` import no Goravel, Fiber, HTTP, or SQL packages, so their unit tests run without booting the framework. Each review checks the imports.
 - Controllers only translate HTTP into a use-case call and back. They pass `ctx.Context()`, never the Fiber-backed `http.Context`, because the driver returns that object to a pool when the handler ends.
 - Repositories get their query handle from `database.Manager.Querier(ctx)`, which returns the transaction carried by `ctx` when there is one. A repository can therefore never write outside the current business transaction by accident.
-- `routes/api.go` is the only place that constructs concrete adapters and wires them into services.
+- `routes/api.go` is the only place that constructs concrete adapters and wires them into services for the HTTP API; the seeders in `database/seeders/` build their own repositories.
 
 ## Request lifecycle
 
@@ -81,6 +89,7 @@ What happens on `GET /api/v1/products` with a valid token:
 sequenceDiagram
     autonumber
     participant C as Client
+    participant SEC as SecurityHeaders
     participant RID as RequestID
     participant DRV as Fiber driver globals
     participant ACT as ActivityLog
@@ -93,13 +102,14 @@ sequenceDiagram
     participant REPO as ProductRepository
     participant DB as PostgreSQL
 
-    C->>RID: GET /api/v1/products
+    C->>SEC: GET /api/v1/products
+    SEC->>RID: security headers set on the response
     RID->>DRV: accept or generate X-Request-ID
-    DRV->>ACT: 3 s timeout, CORS
+    DRV->>ACT: 3 s timeout, CORS, maintenance
     ACT->>GATE: capture request (redacted)
     GATE->>MOD: place taken (HTTP_MAX_IN_FLIGHT)
     MOD->>AUTHN: label module = catalog
-    AUTHN->>DB: load user + roles (identity schema)
+    AUTHN->>DB: load user, roles and approval scopes (one query)
     AUTHN->>PERM: principal attached
     PERM->>CTL: permission granted
     CTL->>SVC: List(ctx.Context(), filter)
@@ -129,6 +139,7 @@ Failures short-circuit with the standard error envelope and the same `request_id
 
 - `tx.Manager.WithinTransaction(ctx, fn)` (port in `app/platform/tx`, Goravel adapter in `app/platform/database`) commits when `fn` returns nil and rolls back on an error or panic. Nested calls join the outer transaction.
 - Read-modify-write uses row locks: product updates run `SELECT ... FOR UPDATE` inside the transaction, so concurrent updates to different fields do not overwrite each other.
+- Policy writes lock in one order, the package row, then the version row, then the active binding, so two writers on the same policy cannot deadlock.
 - Uniqueness is enforced by the database (`UNIQUE` plus `ON CONFLICT DO NOTHING`), so concurrent creates of the same product code produce exactly one row and a `409` for the rest.
 - Both behaviours are covered by concurrency tests under `-race` ([TESTING.md](TESTING.md)).
 

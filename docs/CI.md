@@ -27,7 +27,7 @@ The jobs run in parallel. Make the status `CI passed` the required check of the 
 ## Run it on your machine
 
 ```sh
-./scripts/ci.sh                       # all gates, about 45 minutes
+./scripts/ci.sh                       # all gates except the Trivy image scan (--only vulnimage), about 45 minutes
 ./scripts/ci.sh --quick               # without the repeated concurrency run
 ./scripts/ci.sh --only docs,contract  # the quick ones, a few minutes
 ./scripts/ci.sh --skip vuln,image     # without the gates that need the network

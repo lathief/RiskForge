@@ -122,6 +122,7 @@ ok   403 DELETE Remove the decision matrix of a draft
 ok   200 GET List the test cases of a version
 ok   403 PUT Replace the test cases of a draft
 ok   403 POST Validate a whole policy version
+# ... 16 more lines
 postman smoke: 46/46 requests as expected
 ```
 
@@ -191,7 +192,7 @@ Runs the black-box checks of `scripts/security/probe.js` against a running, seed
 
 ## ci.sh
 ```sh
-./scripts/ci.sh                        # every gate, about 45 minutes
+./scripts/ci.sh                        # every gate except vulnimage, about 45 minutes
 ./scripts/ci.sh --quick                # without the repeated concurrency run
 ./scripts/ci.sh --only docs,contract   # some gates
 ./scripts/ci.sh --skip vuln,image      # all but some (those two need the network)
@@ -218,7 +219,7 @@ The API documentation gate of `SYSTEM_DESIGN.md` 5.6.3: Redocly lint of OpenAPI 
 ./scripts/migration-check.sh                  # project rf-test-migrations
 ./scripts/migration-check.sh rf-test-ci-1234 --keep
 ```
-Proves in a disposable database that every migration can be applied, undone, and applied again. It runs `migrate` (and a second `migrate` that must do nothing), fingerprints the whole schema (schemas, columns, defaults, indexes, constraints, triggers, functions), runs `migrate:rollback --step=1` once per migration (18 at RF-025: each must succeed and each must change the fingerprint), checks that no application table or schema is left, runs `migrate` again and compares the fingerprint, then `migrate:reset` and `migrate` and compares again. Rolling back deletes data, so the database is created here and removed with `down -v` on that project only.
+Proves in a disposable database that every migration can be applied, undone, and applied again. It runs `migrate` (and a second `migrate` that must do nothing), fingerprints the whole schema (schemas, columns, defaults, indexes, constraints, triggers, functions), runs `migrate:rollback --step=1` once per migration (currently 18: each must succeed and each must change the fingerprint), checks that no application table or schema is left, runs `migrate` again and compares the fingerprint, then `migrate:reset` and `migrate` and compares again. Rolling back deletes data, so the database is created here and removed with `down -v` on that project only.
 
 ## image-check.sh
 ```sh
