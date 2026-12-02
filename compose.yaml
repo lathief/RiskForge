@@ -76,7 +76,7 @@ services:
       - DAC_OVERRIDE
 
   db:
-    image: ${POSTGRES_IMAGE:-postgres:18}
+    image: ${POSTGRES_IMAGE:-postgres:19}
     environment:
       POSTGRES_DB: ${DB_DATABASE:-riskforge}
       POSTGRES_USER: ${DB_USERNAME:-riskforge}
