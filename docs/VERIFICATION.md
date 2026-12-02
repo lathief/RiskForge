@@ -476,6 +476,17 @@ Run on branch `feature/M5-hardening` on 25 November 2026, in Compose (`golang:1.
 - **`./scripts/e2e.sh --project rf-live-rev01`: 130 checks passed, Postman smoke 46/46.** **`./scripts/image-check.sh`: ok** (the release image starts with `LOG_HTTP_BODIES=false` under `APP_ENV=production`).
 - Not checked: the query plan of REL-16 on a large table (`EXPLAIN`); that the new ARC-12 test fails on the old code was not run (the old Analyze accepted `[1, 2] == [1, 2]`, which CompileRules refuses, as `TestCompileRejectsAListOutsideIn` already showed).
 
+## DOC-004: guides, ADRs, and backlog evidence checked against the code, `docs/DOC-004-code-doc-alignment`
+Docs only, on top of REV-01 with DOC-003 (ADR 0030) merged in. Three read-only audits compared the guides with the code; each finding below was confirmed in the code before the edit.
+- `DEVELOPMENT.md`: the full list of variables `compose.yaml` passes through (and that `LOG_HTTP_BODIES` and `DOCS_ENABLED` default to `true` there, `false` in code); the claim resets `lock_timeout`.
+- `ARCHITECTURE.md`: module diagram edges taken from the Go imports; the read-only cross-schema joins named instead of "never queries another module's tables"; `SecurityHeaders` first and the single principal query in the lifecycle; `lifecycle` in the platform row; seeders build their own repositories; the policy lock order.
+- `DECISION_ENGINE.md`: stale "still to come" and "arrives with RF-012/013" statements removed; DSR bin `[0, 0.30)`; points exact with no rounding; closures over `big.Rat`, no functions in expressions; stored runs are always `COMPLETED`; `client_id`; `403` without `decision:read`; activation by approval request, the seeder as a local shortcut.
+- `API_EXAMPLES.md`: readiness `503 draining`; seeding activates version 1 in local and testing; rules, scorecard, and matrix run today; `requestBody` only with `LOG_HTTP_BODIES=true`; login is one `query.log` entry.
+- `SCRIPTS.md`, `CI.md`: the default `ci.sh` run excludes `vulnimage`; the smoke example is marked shortened; "currently 18" migrations. `DOMAIN_GUIDE.md`: `DSR < 0.30`. `docs/README.md`: `lifecycle/`, `app/support/` files, `app/preflight/`, `main healthcheck`, rotated logs.
+- `BACKLOG.md` evidence of SEC-04, SEC-17, SEC-19, REL-11; amendments in ADR 0004 and ADR 0024 for log rotation in dev and test.
+- **`./scripts/docs-check.sh`: ok (57 Markdown files).** No code changed, so the Go suites, e2e, and image check were not run again (last results under REV-01).
+- Not checked: the Mermaid diagrams were not rendered with `mermaid-cli`; `docs/BENCHMARK.md` still shows the historical pool of 100 open connections.
+
 ## Not verified yet
 
 | Item | Why | Planned in |

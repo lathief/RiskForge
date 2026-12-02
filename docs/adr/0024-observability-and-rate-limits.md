@@ -37,4 +37,4 @@ Section 15 asks for rate limits and payload limits for the decision endpoint, ex
 - The duration histogram uses fixed buckets from 5 ms to 5 s. The RF-024 baseline may change them.
 - `riskforge_decision_duration_seconds` measures the use case, without body binding and serialization. End-to-end duration is in `riskforge_http_request_duration_seconds{module="decision"}`.
 - Two tests use the global limiter. The other suites turn the limiter off (`tests/test_case.go`), and the limit tests turn it on themselves with a small budget, then restore the configuration.
-- Not done yet: log file rotation (the release image stays `LOG_FILES=false`), a TTL for cached policy errors (REL-01), alerts, and tracing. See `docs/M5_NOTES.md`.
+- Not done yet: log file rotation for the release image (the files rotate in dev and test since OPS-02; the release image stays `LOG_FILES=false`), a TTL for cached policy errors (REL-01), alerts, and tracing. See `docs/M5_NOTES.md`.
