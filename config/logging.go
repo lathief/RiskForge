@@ -28,8 +28,10 @@ func init() {
 			// type, so the four types take at most 4 x (max_files + 1) x max_file_mb on disk.
 			"max_file_mb": config.Env("LOG_MAX_FILE_MB", 20),
 			"max_files":   config.Env("LOG_MAX_FILES", 3),
-			// Include redacted request/response bodies in activity.log.
-			"http_bodies": config.Env("LOG_HTTP_BODIES", true),
+			// Include redacted request/response bodies in activity.log. Off unless asked for, because
+			// key-based redaction does not recognise personal data (SEC-25); compose.yaml turns it on
+			// for development, and ValidateConfig refuses it outside local and testing.
+			"http_bodies": config.Env("LOG_HTTP_BODIES", false),
 			// Bodies larger than this (bytes) are logged by size only.
 			"max_body_bytes": config.Env("LOG_MAX_BODY_BYTES", 8192),
 			// Queries at or above this duration (ms) are flagged "slow" in query.log.

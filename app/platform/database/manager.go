@@ -44,6 +44,12 @@ func (m *Manager) Querier(ctx context.Context) db.Tx {
 	return &loggedTx{inner: m.base.WithContext(ctx), ctx: ctx, module: m.module}
 }
 
+// InTransaction reports whether ctx carries a transaction opened by WithinTransaction.
+func (m *Manager) InTransaction(ctx context.Context) bool {
+	_, ok := ctx.Value(txKey{}).(db.Tx)
+	return ok
+}
+
 // WithinTransaction runs fn in a database transaction.
 //
 // Goravel converts a panic inside fn into a returned error after rolling back, so a panic

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"sort"
 )
 
@@ -109,6 +110,11 @@ func Canonicalize(raw []byte) ([]byte, error) {
 	var v any
 	if err := dec.Decode(&v); err != nil {
 		return nil, fmt.Errorf("canonicalize: %w", err)
+	}
+	// Anything after the first value would be ignored by the checksum, so stored JSON with trailing
+	// data could still verify (SEC-24).
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, fmt.Errorf("canonicalize: data after the JSON value")
 	}
 	return json.Marshal(v) // maps are marshalled with sorted keys
 }

@@ -28,6 +28,7 @@ func validValues() map[string]string {
 	values["logging.structured.max_file_mb"] = "20"
 	values["logging.structured.max_files"] = "3"
 	values["http.shutdown_drain_ms"] = "0"
+	values["logging.structured.http_bodies"] = "false"
 	for _, k := range []string{"login", "decision", "analysis"} {
 		values["ratelimit."+k+".per_minute"] = "60"
 		values["ratelimit."+k+".burst"] = "10"
@@ -240,4 +241,19 @@ func TestValidateConfigLogRotationMayBeSwitchedOff(t *testing.T) {
 	values["logging.structured.max_files"] = "0"
 	assert.NoError(t, ValidateConfig(func(k string) string { return values[k] }),
 		"0 is a valid value: no rotation, and no backups")
+}
+
+func TestValidateConfigHTTPBodiesOnlyInLocalOrTesting(t *testing.T) {
+	check := func(env, bodies string) error {
+		values := validValues()
+		values["app.env"] = env
+		values["logging.structured.http_bodies"] = bodies
+		return ValidateConfig(func(k string) string { return values[k] })
+	}
+	assert.NoError(t, check("local", "true"))
+	assert.NoError(t, check("testing", "true"))
+	assert.NoError(t, check("production", "false"))
+	assert.ErrorContains(t, check("production", "true"), "LOG_HTTP_BODIES")
+	assert.ErrorContains(t, check("", "1"), "LOG_HTTP_BODIES")
+	assert.ErrorContains(t, check("local", "yes"), "LOG_HTTP_BODIES", "a typo is not silently read as off")
 }

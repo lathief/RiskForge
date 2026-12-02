@@ -374,6 +374,23 @@ func TestCompileRejectsAListOutsideIn(t *testing.T) {
 	assert.ErrorIs(t, err, ErrConfiguration)
 }
 
+// What Analyze accepts when a rule is saved must compile at submit and publish (ARC-12): a list
+// outside `in` used to pass Analyze and fail only in CompileRules.
+func TestAnalyzeAcceptsOnlyWhatCompiles(t *testing.T) {
+	for _, expression := range []string{
+		"[1, 2] == [1, 2]", "[1] != nil", "age_years in [[1]]", "not ([true] == [true])",
+		"age_years in [1, 2]", "not (age_years in [1, 2])", "is_blacklisted in [true]",
+		"age_years >= 21 and monthly_income > 0", "monthly_income / 3 * 3 == monthly_income",
+	} {
+		a := Analyze(expression, evalEnv())
+		_, err := CompileRules([]Rule{{"R1", "REASON", expression, ActionReject}}, evalEnv())
+		assert.Equal(t, a.OK(), err == nil, "%q: Analyze ok=%v, compile error=%v, issues=%v", expression, a.OK(), err, a.Issues)
+	}
+	a := Analyze("[1, 2] == [1, 2]", evalEnv())
+	require.False(t, a.OK())
+	assert.Equal(t, IssueUnsupportedSyntax, a.Issues[0].Code)
+}
+
 func TestCompileRejectsBadRuleLists(t *testing.T) {
 	ok := Rule{"R_OK", "REASON", "age_years > 1", ActionReject}
 	tests := map[string][]Rule{
