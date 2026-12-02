@@ -74,7 +74,7 @@ func initStructuredLogging() {
 		MaxFileBytes:  int64(cfg.GetInt("logging.structured.max_file_mb", 20)) * 1024 * 1024,
 		MaxBackups:    cfg.GetInt("logging.structured.max_files", 3),
 		Stdout:        cfg.GetBool("logging.structured.print", false),
-		LogHTTPBodies: cfg.GetBool("logging.structured.http_bodies", true),
+		LogHTTPBodies: cfg.GetBool("logging.structured.http_bodies", false),
 		MaxBodyBytes:  cfg.GetInt("logging.structured.max_body_bytes", 8192),
 		SlowQuery:     time.Duration(cfg.GetInt("logging.structured.slow_query_ms", 200)) * time.Millisecond,
 	}

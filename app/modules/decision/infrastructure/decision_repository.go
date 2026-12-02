@@ -55,9 +55,14 @@ type claimRow struct {
 // that holds the same key: if that one commits, no row is returned here and the existing row
 // is read; if it rolls back, this insert succeeds and the caller owns the key.
 func (r *DecisionRepository) Claim(ctx context.Context, clientID, key, requestHash string) (application.Claim, error) {
+	// SET LOCAL needs a transaction: outside one it is a no-op and the wait would be unbounded.
+	if !r.db.InTransaction(ctx) {
+		return application.Claim{}, fmt.Errorf("idempotency claim must run inside a transaction")
+	}
 	q := r.db.Querier(ctx)
-	// SET LOCAL lasts until the end of this transaction. The wait of a duplicate for the first
-	// request is a lock wait on its transaction, so lock_timeout bounds it.
+	// The wait of a duplicate for the first request is a lock wait on its transaction, so
+	// lock_timeout bounds it. It is reset right after the insert, so that the rest of the
+	// decision transaction (Save, its triggers) is not cut at the claim's budget (REL-17).
 	if err := q.Statement(fmt.Sprintf("SET LOCAL lock_timeout = %d", r.lockTimeout.Milliseconds())); err != nil {
 		return application.Claim{}, err
 	}
@@ -70,6 +75,9 @@ func (r *DecisionRepository) Claim(ctx context.Context, clientID, key, requestHa
 		if isLockTimeout(err) {
 			return application.Claim{}, application.ErrBusy
 		}
+		return application.Claim{}, err
+	}
+	if err := q.Statement("SET LOCAL lock_timeout TO DEFAULT"); err != nil {
 		return application.Claim{}, err
 	}
 	if len(inserted) == 1 {

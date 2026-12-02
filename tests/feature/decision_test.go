@@ -563,6 +563,30 @@ func (s *PolicyTestSuite) TestTheActiveBindingCannotPointAtAnythingButAnActiveVe
 		"a version belongs to one package")
 }
 
+// The claim's lock_timeout covers the claim only: after it, the rest of the decision transaction
+// waits with the session default again (REL-17). Outside a transaction the claim refuses to run,
+// because SET LOCAL would have no effect there.
+func (s *PolicyTestSuite) TestTheClaimLockTimeoutEndsWithTheClaim() {
+	db := database.NewManager(facades.DB()).WithModule("decision")
+	repo := decisioninfra.NewDecisionRepository(db)
+	clientID := s.userID("demo_loan_application")
+
+	var before, after []string
+	errRollback := fmt.Errorf("rollback")
+	err := db.WithinTransaction(context.Background(), func(ctx context.Context) error {
+		s.Require().NoError(db.Querier(ctx).Select(&before, "SHOW lock_timeout"))
+		_, err := repo.Claim(ctx, clientID, "claim-timeout-1", strings.Repeat("a", 64))
+		s.Require().NoError(err)
+		s.Require().NoError(db.Querier(ctx).Select(&after, "SHOW lock_timeout"))
+		return errRollback
+	})
+	s.Require().ErrorIs(err, errRollback)
+	s.Equal(before, after, "the claim leaves lock_timeout as it found it")
+
+	_, err = repo.Claim(context.Background(), clientID, "claim-timeout-2", strings.Repeat("a", 64))
+	s.ErrorContains(err, "inside a transaction")
+}
+
 // decisionService builds the use case on the real repositories, to call it from many goroutines.
 func (s *PolicyTestSuite) decisionService() *decisionapp.EvaluationService {
 	db := database.NewManager(facades.DB()).WithModule("decision")

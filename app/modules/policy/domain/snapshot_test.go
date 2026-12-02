@@ -115,6 +115,28 @@ func TestCanonicalizeSortsKeysAndKeepsNumbers(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestCanonicalizeRefusesDataAfterTheValue(t *testing.T) {
+	for _, raw := range []string{`{"a":1} garbage`, `{"a":1}{"a":2}`, `{"a":1} 1`, `{"a":1}]`} {
+		_, err := Canonicalize([]byte(raw))
+		assert.Error(t, err, "%q", raw)
+		assert.False(t, VerifySnapshot([]byte(raw), Checksum([]byte(`{"a":1}`))), "%q must not verify", raw)
+	}
+	_, err := Canonicalize([]byte(" {\"a\":1} \n"))
+	assert.NoError(t, err, "whitespace around the value is fine")
+}
+
+// The canonical bytes, and so every stored checksum, depend on how encoding/json writes them:
+// sorted keys, HTML escaping of < > &, raw non-ASCII, numbers as written. Pinned so that a change
+// of that output fails here before frozen versions stop verifying (SEC-24).
+func TestTheCanonicalFormIsPinned(t *testing.T) {
+	raw := `{"rules":[{"expression":"dsr_ratio <= 0.35 && age_years > 21","label":"Pendapatan – €"}],"max":null,"points":"12.50"}`
+	got, err := Canonicalize([]byte(raw))
+	require.NoError(t, err)
+	assert.Equal(t, `{"max":null,"points":"12.50","rules":[{"expression":"dsr_ratio \u003c= 0.35 \u0026\u0026 age_years \u003e 21","label":"Pendapatan – €"}]}`, string(got))
+	// Same value as `printf '%s' '<the bytes above>' | sha256sum`.
+	assert.Equal(t, "967161abcff19d1c4b938355f5c04242187be1f33118bc7f9e3503d8767b565f", Checksum(got))
+}
+
 func TestVerifySnapshotSurvivesJSONBReordering(t *testing.T) {
 	canonical, sum, err := BuildSnapshot(sampleVersion(), sampleDictionary(), Content{Rules: nil})
 	require.NoError(t, err)

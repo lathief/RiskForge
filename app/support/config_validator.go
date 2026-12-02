@@ -177,6 +177,11 @@ func ValidateConfig(get func(key string) string) error {
 	if err := validateDatabaseTLS(get("database.connections.postgres.sslmode"), get("app.env")); err != nil {
 		return err
 	}
+	if bodies, err := strconv.ParseBool(strings.TrimSpace(get("logging.structured.http_bodies"))); err != nil {
+		return fmt.Errorf("invalid configuration, logging.structured.http_bodies (LOG_HTTP_BODIES) must be true or false")
+	} else if bodies && !LocalOrTesting(get("app.env")) {
+		return fmt.Errorf("invalid configuration, LOG_HTTP_BODIES=true is only allowed when APP_ENV is local or testing: bodies may hold personal data")
+	}
 	for _, s := range boundedSettings {
 		n, err := strconv.Atoi(strings.TrimSpace(get(s.key)))
 		if err != nil || n < s.min || n > s.max {

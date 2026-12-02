@@ -465,6 +465,17 @@ Run on branch `feature/M5-hardening` on 25 November 2026, in Compose (`golang:1.
 - **Second commit, translation:** `SYSTEM_DESIGN.md` (2,037 lines), the 29 ADRs (1,014 lines), and `docs/DEVELOPMENT.md` (363 lines) are now in English. Checked against the Indonesian original: `SYSTEM_DESIGN.md` has the same number of lines, headings (130), table rows (282), and fenced blocks (40), and the content of every fenced block is unchanged except translated comment lines and the renamed paths; every ADR kept its line count. Remaining Indonesian words were searched with a word list and fixed. `README.id.md` stays in Indonesian.
 - **Second commit, checks run:** `./scripts/docs-check.sh` ok (55 Markdown files); actionlint 1.7.7 on every workflow, no finding; `bash -n` on every script in `scripts/`, no error; `./scripts/init-dev-env.sh` created `.env.dev` from the old file. A first attempt at `e2e.sh` and `contract-check.sh` stopped because Docker Desktop stopped during the first start of the stack; after Docker was back, both ran with the renamed `.env.dev` and scripts: **`./scripts/e2e.sh --project rf-live-doc002`: 130 checks passed, Postman smoke 46/46**; **`./scripts/contract-check.sh rf-test-doc002con`: ok** (OpenAPI lint, collection up to date, contract tests).
 
+## REV-01: quick fixes from the DOC-002 review, `fix/REV-01-review-quick-wins`
+2 December 2026, Compose, Go 1.26.11, on `main` at `b37ca47` (PR #18). Module caches filled through `goproxy.io` and checked with `go mod verify` (`all modules verified`).
+- **ARC-12:** `ruleengine.Analyze` refuses a list outside the right side of `in` (`app/modules/ruleengine/check.go`). New `TestAnalyzeAcceptsOnlyWhatCompiles` asserts that Analyze and `CompileRules` agree for `[1, 2] == [1, 2]`, `[1] != nil`, `age_years in [[1]]`, and valid rules with and without `in`.
+- **SEC-24:** `Canonicalize` refuses data after the first JSON value (`app/modules/policy/domain/snapshot.go`). New `TestCanonicalizeRefusesDataAfterTheValue`, and `TestTheCanonicalFormIsPinned` with the literal canonical bytes and checksum `967161ab...565f`, the same value as `sha256sum` of those bytes on the host.
+- **REL-16:** the actions of approval requests are read with `request_id = ANY(...::uuid[])`, without a cast on the column.
+- **REL-17:** the claim resets `lock_timeout` right after its insert and refuses to run outside a transaction (`Manager.InTransaction`). New `TestTheClaimLockTimeoutEndsWithTheClaim`.
+- **SEC-25:** `LOG_HTTP_BODIES` defaults to `false`; `ValidateConfig` refuses `true` outside `local` and `testing` and refuses a value that is not a boolean. New `TestValidateConfigHTTPBodiesOnlyInLocalOrTesting`. `compose.yaml` still sets `true` for development.
+- **`./scripts/test.sh rf-test-rev01all --repeat 3`: ALL STEPS PASSED**, 924 passed, 0 failed, 26 packages (919 before; the 5 new tests above passed).
+- **`./scripts/e2e.sh --project rf-live-rev01`: 130 checks passed, Postman smoke 46/46.** **`./scripts/image-check.sh`: ok** (the release image starts with `LOG_HTTP_BODIES=false` under `APP_ENV=production`).
+- Not checked: the query plan of REL-16 on a large table (`EXPLAIN`); that the new ARC-12 test fails on the old code was not run (the old Analyze accepted `[1, 2] == [1, 2]`, which CompileRules refuses, as `TestCompileRejectsAListOutsideIn` already showed).
+
 ## Not verified yet
 
 | Item | Why | Planned in |

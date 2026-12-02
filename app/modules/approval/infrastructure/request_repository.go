@@ -171,7 +171,7 @@ func (r *RequestRepository) assemble(ctx context.Context, rows []requestRow) ([]
 	if err := r.db.Querier(ctx).Select(&actions,
 		`SELECT id::text AS id, request_id::text AS request_id, step_order, actor_id::text AS actor_id, action, comment, created_at
 		   FROM approval.actions
-		  WHERE request_id::text = ANY(string_to_array($1, ','))
+		  WHERE request_id = ANY(string_to_array($1, ',')::uuid[])
 		  ORDER BY created_at, id`, strings.Join(ids, ",")); err != nil {
 		return nil, err
 	}

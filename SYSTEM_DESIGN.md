@@ -1509,7 +1509,7 @@ sequenceDiagram
 
 | Signal | Example |
 |---|---|
-| Logs | `request_id`, `decision_id`, `product_code`, `policy_version`, `error_code` (without PII). In the release image, request/response bodies are **not** logged (`LOG_HTTP_BODIES=false`). The code default is `true`, for dev/test with synthetic data only. Bodies are logged after redaction (15.4). |
+| Logs | `request_id`, `decision_id`, `product_code`, `policy_version`, `error_code` (without PII). In the release image, request/response bodies are **not** logged (`LOG_HTTP_BODIES=false`). The code default is `false` since REV-01 (SEC-25); `compose.yaml` turns it on for dev/test with synthetic data, and startup refuses `true` outside `local` and `testing`. Bodies are logged after redaction (15.4). |
 | Metrics | `decision_requests_total{outcome}`, `decision_duration_seconds`, `approval_actions_total`, `policy_publish_total`. Implemented in RF-023 (Section 15.5) with the prefix `riskforge_`, at `GET /metrics`. |
 | Health | `/health/live`, `/health/ready` and DB connectivity. `ready` answers `503 draining` after SIGTERM (OPS-03). |
 | Trace | A correlation ID from the API to DB operations. OpenTelemetry is optional if it is simple. |

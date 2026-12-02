@@ -315,7 +315,7 @@ grep '"slow":true' storage/logs/query.log
 cat storage/logs/lifetime.log
 ```
 
-Settings (env, defaults in `config/logging.go`): `LOG_PRINT` (copy to stdout), `LOG_FILES` (write the four files; default `true`, release image `false`), `LOG_MAX_FILE_MB` (rotation size per file, default 20, 0 turns rotation off; OPS-02), `LOG_MAX_FILES` (rotated files kept per type, default 3; they are named `activity.1.log`, `activity.2.log`, and so on, `.1` being the newest; a test that reads logs must read the rotated files too), `LOG_HTTP_BODIES` (default `true`, release image `false`), `LOG_MAX_BODY_BYTES` (default 8192), `LOG_SLOW_QUERY_MS` (default 200).
+Settings (env, defaults in `config/logging.go`): `LOG_PRINT` (copy to stdout), `LOG_FILES` (write the four files; default `true`, release image `false`), `LOG_MAX_FILE_MB` (rotation size per file, default 20, 0 turns rotation off; OPS-02), `LOG_MAX_FILES` (rotated files kept per type, default 3; they are named `activity.1.log`, `activity.2.log`, and so on, `.1` being the newest; a test that reads logs must read the rotated files too), `LOG_HTTP_BODIES` (default `false` since REV-01; `compose.yaml` sets `true`; refused outside `local` and `testing`), `LOG_MAX_BODY_BYTES` (default 8192), `LOG_SLOW_QUERY_MS` (default 200).
 
 Rules for new code:
 

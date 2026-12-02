@@ -110,7 +110,11 @@ func Analyze(expression string, env Environment) Analysis {
 		return Analysis{Issues: []Issue{{Code: IssueSyntaxError, Message: describe(err)}}}
 	}
 
-	w := &walker{env: env, names: map[string]bool{}, seen: map[string]bool{}}
+	// A list is only valid as the right side of `in`, which is all the compiler accepts (ARC-12).
+	// ast.Walk visits children before their parent, so those lists are found in a pass of their own.
+	inLists := inListMarker{}
+	ast.Walk(&tree.Node, inLists)
+	w := &walker{env: env, names: map[string]bool{}, seen: map[string]bool{}, inLists: inLists}
 	ast.Walk(&tree.Node, w)
 	result := Analysis{Variables: sortedKeys(w.names), Issues: w.issues}
 	if len(result.Issues) > 0 {
@@ -141,10 +145,22 @@ func describe(err error) string {
 }
 
 type walker struct {
-	env    Environment
-	names  map[string]bool
-	seen   map[string]bool // issues already reported, so one mistake is listed once
-	issues []Issue
+	env     Environment
+	names   map[string]bool
+	seen    map[string]bool // issues already reported, so one mistake is listed once
+	issues  []Issue
+	inLists inListMarker
+}
+
+// inListMarker records the lists that are the right side of `in`.
+type inListMarker map[*ast.ArrayNode]bool
+
+func (m inListMarker) Visit(node *ast.Node) {
+	if b, ok := (*node).(*ast.BinaryNode); ok && b.Operator == "in" {
+		if list, ok := b.Right.(*ast.ArrayNode); ok {
+			m[list] = true
+		}
+	}
 }
 
 func (w *walker) report(code, message string) {
@@ -164,6 +180,10 @@ func (w *walker) Visit(node *ast.Node) {
 	case *ast.NilNode, *ast.IntegerNode, *ast.FloatNode, *ast.BoolNode:
 		// literals
 	case *ast.ArrayNode:
+		if !w.inLists[n] {
+			w.report(IssueUnsupportedSyntax, "a list is only allowed after `in`")
+			return
+		}
 		// The checker accepts a list that mixes numbers and booleans, which can never be a
 		// useful `in` target, so it is refused here.
 		numbers, booleans := false, false
