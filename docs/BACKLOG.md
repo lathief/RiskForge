@@ -8,6 +8,8 @@ Severity: **High** can expose data or give a wrong decision in production. **Med
 
 Origin: `Post-M5 review` is the read-only review of the whole code base after the merge of M5 (PR #10); it adds the **Features** table (prefix `FEAT-`) for product capabilities. `M3 review` is the Milestone 3 validation (RF-011 to RF-016). `M4 review` is the semantic and security review of the whole M4 diff (`main..feature/M4-governance`); `M4 validation` is found while running the tests and the live end-to-end flow (`scripts/e2e.sh`). Ids that start with `M4-` come from Milestone 4, the others from Milestone 3.
 
+Decisions that shape several open rows (hosting target, contract versioning for M4-REL-04 and SEC-20, the separate input table for SEC-01, the registry for ARC-11, holding the `expr` update for TST-12) are in [ADR 0030](adr/0030-open-decisions-after-m5.md).
+
 Origin `DOC-002 review` is the read-only review of the whole of `main` at `caa6115` (29 November 2026, after OPS-01 to OPS-06), by reading the code of the domain, application, persistence, HTTP, and tooling layers. Its new rows are SEC-24 to SEC-29, REL-16 to REL-19, ARC-12 to ARC-15, and TST-15 to TST-17; it also corrected ARC-01, ARC-09, ARC-10, REL-11, and TST-12. A row marked "suspected" was read but not reproduced.
 
 ## Security

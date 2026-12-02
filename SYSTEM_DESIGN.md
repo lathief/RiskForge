@@ -1977,6 +1977,8 @@ Each ADR records **context, decision, alternatives, consequences, date**.
 5. Does audit data need different retention outside a demo deployment (not yet decided)?
 6. What is the final load/performance target (measured after the engine is stable)?
 
+**Status (DOC-003, [ADR 0030](docs/adr/0030-open-decisions-after-m5.md)):** questions 1 to 3 are closed by what is built (one scope per product; automatic, atomic publication; no rate output in the demo). Question 4: local authentication stays, completed by Task 9. Question 5: applicant input moves to a table that retention may delete from; retention of `audit.events` is decided in the Task 11 ADR. Question 6: no SLO until a real deployment exists.
+
 **Default:** follow the written MVP decisions until a new ADR exists. Do not block RF-001 with questions about future scope.
 
 ---

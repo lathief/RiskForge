@@ -361,3 +361,22 @@ One backlog ticket = one branch, created from `main`, in the format `feature/<TI
 - If `go: go.mod requires go >= 1.26.11` appears, the `golang:1.26-bookworm` image on your machine is still an old version (the official image uses `GOTOOLCHAIN=local`): run `docker pull golang:1.26-bookworm`.
 - `go.mod` uses Go 1.26.11 and the module path `github.com/lathief/RiskForge` (see `docs/adr/0029-go-1-26-and-module-path.md`, which supersedes ADR 0001). Application package imports are written `github.com/lathief/RiskForge/app/...`.
 - On Windows, set `git config core.autocrlf` to `input` or make sure `artisan` and `scripts/*.sh` end in LF. `.gitattributes` already forces LF for those files on a fresh checkout.
+
+## Tagging milestones and deleting merged branches (ADR 0030, decision 5)
+
+Run by the repository owner, because it changes the shared remote. Tags first, so every milestone stays reachable by name:
+
+```sh
+git fetch --prune origin
+for t in "m1 5bf6748" "m2 a3bd3fc" "m3 61e8b3d" "m4 ebb85b4" "m5 fdd3354" "ops caa6115"; do
+  set -- $t; git tag -a "$1" "$2" -m "Milestone $1 merged to main"
+done
+git push origin m1 m2 m3 m4 m5 ops
+# Only branches whose every commit is already in main; Dependabot branches are left alone.
+for b in $(git branch -r --merged origin/main | sed 's#^ *origin/##' | grep -vE '^(HEAD|main)|dependabot/'); do
+  git push origin --delete "$b"
+done
+git branch --merged main | grep -vE '^\*|^ *main$' | xargs -r git branch -d
+```
+
+`git branch -d` refuses a branch that is not merged, so the last line cannot drop unmerged work.
