@@ -1,5 +1,5 @@
 # Milestone 3 notes: known limits and deviations
-Things a reader of the M3 code should know that are not obvious from the design. Each item says whether it was **fixed**, is **by design**, is **deferred** to a named ticket, or **needs a decision**. Same format as [M2_NOTES.md](M2_NOTES.md). The notes grow ticket by ticket; this version covers RF-011.
+Things a reader of the M3 code should know that are not obvious from the design. Each item says whether it was **fixed**, is **by design**, is **deferred** to a named ticket, or **needs a decision**. Same format as [M2_NOTES.md](M2_NOTES.md). The notes grow ticket by ticket; this version covers RF-011 through RF-016 and the M3 review.
 
 ## Feature builder (RF-011)
 | Item | Status | Detail |

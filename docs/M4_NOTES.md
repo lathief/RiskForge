@@ -76,7 +76,7 @@ Known limits:
 
 - `DemoActivePolicySeeder` still activates the demo version through `PolicyService.Submit` without a request; it is the development shortcut of `SYSTEM_DESIGN.md` 17 and has no endpoint.
 - A user who loses a role keeps the actions already recorded; eligibility is checked at the moment of the action.
-- Approval actions are not audit events yet (RF-022).
+- Approval actions were not audit events in RF-019; they were added in RF-022 (`APPROVAL_REQUEST_OPENED`, `APPROVAL_ACTION_RECORDED`, `APPROVAL_REQUEST_CLOSED`).
 
 ## Atomic publishing (RF-020)
 

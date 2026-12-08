@@ -8,7 +8,7 @@ The engine turns one loan application plus one immutable policy version into one
 
 | Constraint | Consequence |
 |---|---|
-| **Pure** | `ruleengine` takes typed facts and a compiled policy and returns a result. No HTTP, SQL, clock, randomness, or network. The simulator and the live API call the same code. |
+| **Pure** | `ruleengine` evaluates compiled RAC rules and `policy/domain` evaluates the compiled policy (RAC, scorecard, matrix) over typed facts and returns a result. No HTTP, SQL, clock, randomness, or network. The simulator and the live API call the same code. |
 | **Deterministic** | Same input + same policy version = same output, byte for byte. Rules run in a declared order; decimal maths with explicit scale; no floating point for money. |
 | **Compiled before activation** | Expressions (`expr-lang/expr`) are parsed and type-checked when a policy is validated. A policy that fails to compile can never become active. At runtime the compiled rules run as Go closures over exact fractions (`big.Rat`), not on the `expr` virtual machine. |
 | **Sandboxed** | Expressions see an allowlist of dictionary variables and no functions; a list literal is allowed only after `in`. No I/O, no database access, no arbitrary code. |
@@ -108,7 +108,7 @@ Each rule has a `rule_code`, a boolean expression that must hold to pass, an act
 |---|---|---|
 | (base) | | 350.00 |
 | `age_group` | 25 to 45 years | +85.00 |
-| `dsr_ratio` | below 0.30 (`[0, 0.30)`) | +150.00 |
+| `dsr_band` (`dsr_ratio`) | below 0.30 (`[0, 0.30)`) | +150.00 |
 | `employment_tenure` | 24 months or more | +100.00 |
 
 - Exactly **one** bin matches per characteristic. Bins use half-open intervals `[min, max)`, with the last upper bound documented.
@@ -218,11 +218,11 @@ The real response has more fields (`policy_version` is an object with `id`, `num
   "risk_grade": "A",
   "total_score": "685.00",
   "reason_codes": [],
-  "rac_results": [{"rule_code": "RAC_MIN_AGE", "passed": true}, {"rule_code": "RAC_BLACKLIST", "passed": true}],
+  "rac_results": [{"rule_code": "RAC_MIN_AGE", "passed": true}, {"rule_code": "RAC_BLACKLIST", "passed": true}, {"rule_code": "RAC_SLIK", "passed": true}],
   "score_breakdown": [
-    {"characteristic": "age_group", "bin": "25_to_45", "points": "85.00"},
-    {"characteristic": "dsr_ratio", "bin": "up_to_30_pct", "points": "150.00"},
-    {"characteristic": "employment_tenure", "bin": "24_months_or_more", "points": "100.00"}
+    {"characteristic": "age_group", "bin": "25 to 45", "points": "85.00"},
+    {"characteristic": "dsr_band", "bin": "below 0.30", "points": "150.00"},
+    {"characteristic": "employment_tenure", "bin": "24 months or more", "points": "100.00"}
   ]
 }
 ```
@@ -292,7 +292,7 @@ From `SYSTEM_DESIGN.md` 12 (golden cases for `KTA_DEMO`):
 7. `monthly_income = 0` → validation error, no division by zero.
 8. Overlapping bins or a matrix gap → policy fails validation and cannot be published. (Implemented: RF-008 to RF-010.)
 
-**Storing the golden cases (implemented, RF-010).** Cases 1 to 4, 6, and 7 are stored with the demo policy as test cases (`GET`/`PUT /api/v1/policy-versions/{version_id}/test-cases`) with their expected outcome. Each case is checked when it is saved: its references must exist and its input is run against the data dictionary and the feature builder, so a validation-error case must really be refused and a decision case accepted. Since RF-013, `POST .../validate` and submit also **execute** every case through this engine (see "Evaluation and golden tests" below) and failing required cases block submit.
+**Storing the golden cases (implemented, RF-010).** Cases 1 to 4, 6, and 7 are stored with the demo policy as test cases (`GET`/`PUT /api/v1/policy-versions/{version_id}/test-cases`) with their expected outcome. Each case is checked when it is saved: its references must exist and its input is run against the data dictionary and the feature builder, so a validation-error case must really be refused and a decision case accepted. Since RF-013, `POST .../validate` and submit also **execute** every case through this engine (see "Evaluation and golden tests" above) and failing required cases block submit.
 9. Simulating a draft does not affect decisions made with the active version. (Implemented: RF-017, `TestSimulatingADraftWritesNothingAndLeavesTheActivePolicyAlone`.)
 10. Re-evaluating the same input and policy snapshot gives the same output.
 

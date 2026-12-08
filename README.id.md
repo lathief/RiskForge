@@ -8,7 +8,7 @@ English: [README.md](README.md).
 
 Dibangun sebagai **modular monolith** di atas Goravel v1.18 dengan driver HTTP Fiber resmi dan PostgreSQL 18. Proyek dikerjakan per tiket, dan setiap perubahan disertai tes, ADR, dan bukti verifikasi. Semua data sintetis.
 
-> **Status:** Milestone 1 sampai 5 dan hardening operasional OPS-01 sampai OPS-06 sudah di-merge ke `main` (terakhir PR #17). Temuan yang belum dikerjakan, lengkap dengan tingkat keparahan dan pekerjaan yang menutupnya, ada di [BACKLOG.md](docs/BACKLOG.md). Lihat [Roadmap](#roadmap).
+> **Status:** Milestone 1 sampai 5, hardening operasional OPS-01 sampai OPS-06, dan perbaikan pasca-tinjauan (REV-01) sudah di-merge ke `main` (terakhir PR #21). Temuan yang belum dikerjakan, lengkap dengan tingkat keparahan dan pekerjaan yang menutupnya, ada di [BACKLOG.md](docs/BACKLOG.md). Lihat [Roadmap](#roadmap).
 
 ## Keputusan teknis yang layak dibaca
 
