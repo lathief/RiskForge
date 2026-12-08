@@ -8,7 +8,7 @@ Bahasa Indonesia: [README.id.md](README.id.md).
 
 Built as a **modular monolith** on Goravel v1.18 with the official Fiber HTTP driver and PostgreSQL 18, developed ticket by ticket with tests, ADRs, and verification evidence for every change. All data is synthetic.
 
-> **Status:** Milestones 1 to 5 and the operational hardening OPS-01 to OPS-06 are merged to `main` (latest: PR #17). Open findings, with severity and the work that closes each one, are in [BACKLOG.md](docs/BACKLOG.md). See [Roadmap](#roadmap).
+> **Status:** Milestones 1 to 5, operational hardening OPS-01 to OPS-06, and post-review fixes (REV-01) are merged to `main` (latest: PR #21). Open findings, with severity and the work that closes each one, are in [BACKLOG.md](docs/BACKLOG.md). See [Roadmap](#roadmap).
 
 ## Engineering decisions worth reading
 

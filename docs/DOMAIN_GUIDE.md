@@ -72,7 +72,8 @@ stateDiagram-v2
     DRAFT --> PENDING_APPROVAL: validate + simulate + submit
     PENDING_APPROVAL --> REJECTED: approver rejects
     REJECTED --> DRAFT: new draft as a copy
-    PENDING_APPROVAL --> ACTIVE: final approval publishes atomically
+    PENDING_APPROVAL --> APPROVED: final approval
+    APPROVED --> ACTIVE: published atomically in the same transaction
     ACTIVE --> ARCHIVED: replaced by a newer version
 ```
 
@@ -96,10 +97,10 @@ Rejecting an applicant because a database timed out would turn an outage into a 
 
 ## Who does what
 
-| Role | Today | When policies exist |
-|---|---|---|
-| `ADMIN` | Creates and updates products; defines and versions dictionary variables; configures approval workflows (RF-018: versioned tiers with role, scope, and quorum); reads `GET /metrics` (RF-023, `metrics:read`). Cannot read policies. | Manages users and approval workflow configuration. Cannot approve policies or edit them. |
-| `RISK_ANALYST` | Reads products; defines and versions dictionary variables; opens, edits, clones, validates, simulates (RF-017), and submits policy drafts, with their RAC rules, scorecard, decision matrix, and test cases. | Creates, edits, simulates, and submits drafts. Cannot approve. |
-| `RISK_APPROVER` | Reads products, the dictionary, and the approval workflows (RF-018); approves or rejects the active tier of an approval request when they hold its scope (`RISK_LEAD`, `HEAD_OF_RISK`), never their own submission (RF-019). | Reviews diffs and approves or rejects. Cannot edit drafts. |
-| `AUDITOR` | Reads products, the dictionary, policies and their versions, the approval workflows and requests, every stored decision with its trace, and the audit log and decision history (`GET /audit/events`, `GET /audit/decisions`, RF-022). Cannot read `GET /metrics`. | Reads decision traces and histories. Read-only everywhere. |
-| `API_CONSUMER` (the Loan Application) | Evaluates applications (`POST /decisions/evaluate`) and reads its own decisions. No product or dictionary access. | Calls the decision API and reads its own decisions. |
+| Role | Capabilities |
+|---|---|
+| `ADMIN` | Creates and updates products; defines and versions dictionary variables; configures approval workflows (RF-018: versioned tiers with role, scope, and quorum); reads `GET /metrics` (RF-023, `metrics:read`). Cannot read, edit, or approve policies. |
+| `RISK_ANALYST` | Reads products; defines and versions dictionary variables; opens, edits, clones, validates, simulates (RF-017), and submits policy drafts, with their RAC rules, scorecard, decision matrix, and test cases. Cannot approve. |
+| `RISK_APPROVER` | Reads products, the dictionary, policies and policy versions (including diffs), approval workflows, and approval requests/reviews; approves or rejects the active tier of an approval request when they hold its scope (`RISK_LEAD`, `HEAD_OF_RISK`), never their own submission (RF-019). Cannot edit drafts. |
+| `AUDITOR` | Reads products, the dictionary, policies and their versions, approval workflows and requests, every stored decision with its trace, and the audit log and decision history (`GET /audit/events`, `GET /audit/decisions`, RF-022). Read-only everywhere; cannot read `GET /metrics`. |
+| `API_CONSUMER` (the Loan Application) | Evaluates applications (`POST /decisions/evaluate`) and reads its own decisions. No product or dictionary access. |

@@ -51,8 +51,8 @@ Commands (run them through the `api` container; see the section above for the `d
 
 ```sh
 ./artisan migrate              # runs the migrations not applied yet; safe to repeat
-./artisan migrate:rollback     # membatalkan batch migration terakhir
-./artisan make:migration nama  # membuat file migration baru di database/migrations
+./artisan migrate:rollback     # rolls back the last migration batch
+./artisan make:migration name  # creates a new migration file in database/migrations
 ```
 
 A new migration must be registered in `bootstrap/migrations.go`.
@@ -158,7 +158,7 @@ In Git Bash on Windows, run it with `MSYS_NO_PATHCONV=1` and replace `$PWD` with
 - `./artisan db:seed` also runs `DemoPolicySeeder`: the `KTA_DEMO`/`DEFAULT` package with a version 1 draft (it needs the demo product and dictionary; the seeder order is already correct). Since RF-007..RF-010 the seeder also fills the RAC rules, scorecard, matrix, and test cases on that draft, only if the latest version of the package is still the version 1 draft and that part is empty; old data (for example `rf-dev`) is not touched (`docs/M2_NOTES.md`). Single seeder: `--seeder DemoPolicySeeder`. The seeder never submits or activates.
 - Endpoints: `/api/v1/policies` (GET, POST), `/api/v1/policies/{policy_id}` (GET), `/api/v1/policies/{policy_id}/clone` (POST), `/api/v1/policy-versions/{version_id}` (GET, PATCH), `/api/v1/policy-versions/{version_id}/submit` (POST). Only `RISK_ANALYST` writes and submits; `ADMIN` cannot read policies.
 - A version that is not `DRAFT` is frozen: the service rejects changes (`409 POLICY_VERSION_FROZEN`) and PostgreSQL triggers reject changes to content, `DELETE`, and status transitions outside `SYSTEM_DESIGN.md` 9.2. A package is never changed or deleted. To reset a test database use `TRUNCATE` (it does not fire triggers) or `down -v`.
-- A test that empties `catalog.products` must also empty the policy tables in one `TRUNCATE` (`TRUNCATE TABLE policy.test_cases, policy.decision_matrix_rows, policy.scorecard_bins, policy.scorecard_characteristics, policy.scorecards, policy.rac_rules, policy.policy_versions, policy.policy_packages, catalog.products`), because of the foreign key from policy to product. See `ProductTestSuite.SetupTest` and `PolicyTestSuite.SetupTest`.
+- A test that empties `catalog.products` must also empty the dependent approval, decision, and policy tables in one `TRUNCATE` (`TRUNCATE TABLE approval.actions, approval.requests, approval.workflow_steps, approval.workflow_versions, approval.workflow_definitions, decision.rule_traces, decision.runs, decision.requests, policy.active_policy_bindings, policy.test_cases, policy.decision_matrix_rows, policy.scorecard_bins, policy.scorecard_characteristics, policy.scorecards, policy.rac_rules, policy.policy_versions, policy.policy_packages, catalog.products`), because of the foreign keys referencing products and policy versions. See `ProductTestSuite.SetupTest` and `PolicyTestSuite.SetupTest`.
 - Draft content added by RF-007..RF-010 must be written only while the version is `DRAFT`, be copied by clone in the same transaction (after the package is locked), and be included in `snapshotDocument` (`app/modules/policy/domain/snapshot.go`). Change `SnapshotFormat` if the meaning of the snapshot changes.
 - Other modules are read through ports (`ProductLookup`, `DictionaryReader`), not through their tables.
 - The Postman smoke run needs a seeded stack: `scripts/postman/resolve-ids.js` fetches the first policy id for the variables `policyId` and `versionId`.
@@ -281,7 +281,7 @@ In Git Bash on Windows, run it with `MSYS_NO_PATHCONV=1` and replace `$PWD` with
 - **If Docker cannot build the stack** (missing volume, no network): tests can run on the host with Go 1.26 and a local module cache (`GOPROXY=off GOFLAGS=-mod=mod`), PostgreSQL in a container with its own `127.0.0.1` port, and the same env as `compose.yaml` (`DB_HOST=127.0.0.1`, `HASH_BCRYPT_ROUNDS=4` for tests). Record in `docs/VERIFICATION.md` that the run was on the host; gates that need an image or the network must still be repeated in Compose.
 - **Golden cases:** the ten cases of Section 12 are in `tests/feature/golden_test.go` (`TestGolden01` to `TestGolden10`). Add a new case for the demo policy there, not in a feature test file; a case that needs a specific score uses a draft with a scorecard that maps one value to one score (see `goldenBoundaryScorecard`).
 - **Benchmark:** `./scripts/benchmark.sh` (engine-only with `go test -bench` and end-to-end with `scripts/bench/load.js`), results in `storage/benchmark/` and summarized in `docs/BENCHMARK.md`. Run it after changes to the request path, queries, or the cache, and add a new section in `docs/BENCHMARK.md`; do not overwrite old numbers. Put a new Go benchmark in a `*_test.go` of the measured package with the name `Benchmark...`, and one test makes sure the benchmark input really produces the named result (`TestBenchmarkApplicantsDecideAsNamed`). The load script has `--self-test` for its statistics code: `./scripts/benchmark.sh --self-test`.
-- `compose.yaml` passes through `RATE_LIMIT_ENABLED`, `LOG_FILES`, `LOG_HTTP_BODIES`, `HTTP_MAX_IN_FLIGHT`, `HTTP_PROXY_HEADER`, and `HTTP_TRUSTED_PROXIES` (the defaults are the same as the application's). A shell session that exports those variables affects the next `docker compose` (one `test.sh` run failed in the log tests because `LOG_FILES=false` was left in the shell); run `unset` when done.
+- `compose.yaml` passes through the optional runtime variables listed above (`RATE_LIMIT_ENABLED`, `LOG_FILES`, `LOG_HTTP_BODIES`, `LOG_MAX_FILE_MB`, `LOG_MAX_FILES`, `HTTP_MAX_IN_FLIGHT`, `SHUTDOWN_DRAIN_MS`, `HTTP_PROXY_HEADER`, `HTTP_TRUSTED_PROXIES`, `DOCS_ENABLED`, `DB_SSLMODE`, `DB_MAX_OPEN_CONNS`, `DB_MAX_IDLE_CONNS`, `DB_STATEMENT_TIMEOUT_MS`, `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS`; note `LOG_HTTP_BODIES` and `DOCS_ENABLED` default to `true` in Compose vs `false` in the application). A shell session that exports those variables affects the next `docker compose` (one `test.sh` run failed in the log tests because `LOG_FILES=false` was left in the shell); run `unset` when done.
 - Do not run `docker compose run` with `nohup ... &` from a tool that kills its processes when the command returns: the container dies without a message. Run it in the foreground with `timeout`.
 
 ## CI/CD and local runs (RF-025)
@@ -343,7 +343,7 @@ docker run --rm -v "$PWD/api/openapi:/spec:ro" redocly/cli:2.79.0 lint /spec/ope
 # 4b. Run the collection against a running, seeded stack (default rf-dev):
 ./scripts/smoke-postman.sh
 # 5. Run the tests; ContractParityTestSuite compares routes, spec, and collection:
-docker compose -p rf-test-<tiket> --env-file .env.dev run --rm --no-deps -e HASH_BCRYPT_ROUNDS=4 api go test ./tests/feature -run ContractParity
+docker compose -p rf-test-<ticket> --env-file .env.dev run --rm --no-deps -e HASH_BCRYPT_ROUNDS=4 api go test ./tests/feature -run ContractParity
 ```
 
 - Raise `expectedOperationCount` in `tests/feature/api_contract_test.go` when adding an endpoint.

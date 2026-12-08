@@ -158,5 +158,5 @@ Logging to files on a bind mount from the Windows disk cuts the throughput of th
 ## Findings
 
 - **REL-08**: the cost per request is dominated by database round trips (a joined query for the caller would remove two of the three queries every authenticated request pays). Done in OPS-04, see the section above; the product lookup and the binding join of `evaluate` (REL-03) are still separate.
-- **REL-07**: the dev log files cost a lot at high request rates and grow without bound (see above).
+- **REL-07**: the dev log files cost a lot at high request rates and grew without bound (see above). Size-based rotation for the four structured logs was added in OPS-02 (`LOG_MAX_FILE_MB`, `LOG_MAX_FILES`).
 - No other regression was found; the numbers are the baseline against which RF-025 and later work are compared.

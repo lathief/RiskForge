@@ -17,7 +17,7 @@ Every gate that needs a database makes its own Compose project with a new Postgr
 | `migrations` | `./scripts/migration-check.sh` | A migration that cannot be applied, a second `migrate` that does something, a rollback step that fails or changes nothing, objects left behind, or up-down-up giving another schema | 6 min |
 | `tests` | `./scripts/test.sh --repeat 3` | `gofmt` or `go vet` findings, a failing test or a data race anywhere (unit, PostgreSQL integration, golden cases, HTTP, contract), or a failing concurrency test in three repeated runs | 30 min |
 | `e2e` | `./scripts/e2e.sh --project rf-live-ci-<run>` | Any of the 130 end-to-end checks on a new stack (M1 to M5), or the Postman collection run against it | 6 min |
-| `image` | `./scripts/image-check.sh` | The release image does not build, contains a `.env`, the contract, or Swagger UI, runs as root, starts with the docs enabled in production or without its key, cannot migrate, is not ready, serves `/swagger`, lacks the security headers, writes log files, or does not stop cleanly | 6 min |
+| `image` | `./scripts/image-check.sh` | The release image does not build, contains a `.env`, the contract, or Swagger UI, runs as root (or not `USER 10001:10001`), starts with docs enabled in production, without its key, or with `DB_SSLMODE=disable` in production, cannot migrate or connect over TLS, is missing `VERSION`/`COMMIT` in the `starting` event, fails `HEALTHCHECK` (`main healthcheck`), is not ready, serves `/swagger`, lacks security headers, writes log files, does not answer `503 draining` during `SHUTDOWN_DRAIN_MS`, or does not stop cleanly | 6 min |
 | `vulnerabilities` | `./scripts/vuln-check.sh` | A reachable vulnerability that is not in `scripts/vuln-baseline.txt` | 4 min |
 | `vulnerabilities-image` | `./scripts/vuln-check.sh --image` | Trivy finds a fixed HIGH or CRITICAL OS package vulnerability in the release image, or cannot run. Blocking since it passed on GitHub (PR #10); it was `continue-on-error` before | 6 min |
 | `ci` | (a status job) | Any of the required jobs above did not succeed | seconds |
@@ -44,9 +44,9 @@ Before a pull request: `./scripts/ci.sh --quick` and paste its summary into the 
 | `docs` | The `file:line` of each problem. A renamed script or file leaves stale text; fix the text, not the checker. A name that must stay in a guide because it was renamed goes in `HISTORICAL` of `scripts/check-docs.js`. |
 | `contract` | The lint output, or `generate-postman.sh` and `git diff api/postman`. If you changed `openapi.yaml`, run `./scripts/generate-postman.sh` and commit the collection; never edit it by hand. |
 | `migrations` | The line that starts with `FAIL`. A rollback step that "changed nothing" means a `Down()` that does not undo its `Up()`. |
-| `tests` | The summary names the step. The full output is the artifact `test-output` (`*.log.full`, `*.log.conc`). A data race or a timeout in `TestLoggingTestSuite` on a laptop is often a huge `storage/logs` (BACKLOG REL-07). |
+| `tests` | The summary names the step. The full output is the artifact `test-output` (`*.log.full`, `*.log.conc`). A data race or a timeout in `TestLoggingTestSuite` on a laptop can be caused by a huge `storage/logs` (structured logs now rotate by size since OPS-02, though Goravel's daily `goravel-YYYY-MM-DD.log` does not). |
 | `e2e` | The first `FAIL [M#] name: got X, want Y` and the body under it. |
-| `image` | The `FAIL:` line. `startup_failed` events are on stdout of the container. |
+| `image` | The `FAIL:` line. `startup_failed` events appear in `docker logs` (stderr for the missing-key preflight, stdout for `ValidateConfig`). |
 | `vulnerabilities` | The new advisory with its traces. Raise the dependency, or add the finding to `scripts/vuln-baseline.txt` with the reason and the work that removes it. |
 
 ## Vulnerabilities: the baseline
@@ -59,7 +59,7 @@ The pipeline blocks new findings and keeps these visible. Dependabot opens the p
 
 ## Known limits
 
-- **Trivy depends on its database download** (`mirror.gcr.io`). The machine that built this pipeline could not reach it, so the job was non-blocking until it passed on GitHub in PR #10; it is now blocking and part of `CI passed`. If the mirror is down, the job fails with exit code 2 (could not run), not 10 (findings).
+- **Trivy depends on its database download** (`mirror.gcr.io`). The machine that built this pipeline could not reach it, so the job was non-blocking until it passed on GitHub in PR #10; it is now blocking and part of `CI passed`. If the mirror is down, the job fails with exit code 2 (could not run), not 1 (findings; Trivy's internal exit code 10 is mapped to 1 by `scripts/vuln-check.sh`).
 - **The first runs on GitHub (PR #10) found two differences of environment** that local runs on Docker Desktop cannot show, because Docker Desktop presents the checkout as owned by root: root without capabilities could not create `storage/logs` in the checkout of the runner user (`cap_add: DAC_OVERRIDE` in `compose.yaml`), and `go build` could not stamp VCS data from a `.git` owned by another user (`-buildvcs=false`). Run 45596210311 passed every job.
 - **No cache.** Each job downloads the Go modules into a new volume, as the fresh project requires. That costs a few minutes per job and keeps every run independent.
 - **Docker Hub rate limits** apply to the base images (`golang`, `postgres`, `node`, `redocly/cli`, `rhysd/actionlint`). A fork with no registry login may be limited.

@@ -1,5 +1,5 @@
 # Milestone 1 notes: what was built, from the source code
-A summary of Milestone 1 (RF-001 to RF-004, the M1 hardening, LOG-001, DX-001, and DOC-001) as it exists in the code today, written by reading the code and not the design. For the reasons behind the choices see the ADRs 0001 to 0005 and `SYSTEM_DESIGN.md` sections 5, 15, 17.1, and 17.2. For the limits and deviations of the later milestones see [M2_NOTES.md](M2_NOTES.md) and [M3_NOTES.md](M3_NOTES.md).
+A summary of Milestone 1 (RF-001 to RF-004, the M1 hardening, LOG-001, DX-001, and DOC-001) as built in M1, written by reading the code and not the design. For the reasons behind the choices see the ADRs 0001 to 0005 and `SYSTEM_DESIGN.md` sections 5, 15, 17.1, and 17.2. For the limits and deviations of the later milestones see [M2_NOTES.md](M2_NOTES.md), [M3_NOTES.md](M3_NOTES.md), [M4_NOTES.md](M4_NOTES.md), and [M5_NOTES.md](M5_NOTES.md).
 
 M1 delivered the foundation: a Goravel modular monolith on the official Fiber driver, PostgreSQL with transactions, login with JWT, permission-based access control, the product catalog, structured logs, and the Swagger UI and Postman tooling. Everything later builds on it unchanged.
 

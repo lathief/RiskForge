@@ -328,7 +328,7 @@ riskforge/
 └── README.md
 ```
 
-**Important:** This is the target structure **based on the directories of the Goravel v1.18 scaffold**. Do not delete or replace the default bootstrap and provider files just to make the tree look like the example. The names/paths created by the actual installer are the final reference. Create modules step by step, not all empty folders at once. The files under `api/postman/`, the generator scripts, and Swagger UI (`public/swagger/`) already exist on the `fix/M1-hardening` branch (DX-001). The tree above is an initial suggestion: some folders in it are not needed yet (`app/http/requests/`, `app/providers/`, `app/models/`, `deployments/local/`), while the actual layout also contains `app/platform/`, `app/support/`, `app/facades/`, and `public/swagger/`. **The reference for the actual layout is the "Repository layout" section of `docs/README.md`.**
+**Important:** This is the target structure **based on the directories of the Goravel v1.18 scaffold**. Do not delete or replace the default bootstrap and provider files just to make the tree look like the example. The names/paths created by the actual installer are the final reference. Create modules step by step, not all empty folders at once. The files under `api/postman/`, the generator scripts, and Swagger UI (`public/swagger/`) already exist on the `fix/M1-hardening` branch (DX-001). The tree above is an initial suggestion: some folders in it are not needed yet (`app/http/requests/`, `app/providers/`, `app/models/`, `deployments/local/`), while the actual layout also contains `app/platform/`, `app/preflight/`, `app/support/`, `app/facades/`, and `public/swagger/`. **The reference for the actual layout is the "Repository layout" section of `docs/README.md`.**
 
 ### 5.4 Framework boundary & dependency direction
 
@@ -563,13 +563,13 @@ erDiagram
   PRODUCT ||--o{ POLICY_PACKAGE : has
   POLICY_PACKAGE ||--o{ POLICY_VERSION : versions
   POLICY_VERSION ||--o{ RAC_RULE : contains
-  POLICY_VERSION ||--o{ SCORECARD_CHARACTERISTIC : contains
+  POLICY_VERSION ||--o| SCORECARD : has
+  SCORECARD ||--o{ SCORECARD_CHARACTERISTIC : contains
   SCORECARD_CHARACTERISTIC ||--o{ SCORECARD_BIN : bins
   POLICY_VERSION ||--o{ DECISION_MATRIX_ROW : contains
   POLICY_VERSION ||--o{ APPROVAL_REQUEST : submitted_for
   APPROVAL_WORKFLOW_VERSION ||--o{ APPROVAL_REQUEST : snapshot_for
   APPROVAL_REQUEST ||--o{ APPROVAL_ACTION : logs
-  PRODUCT ||--o{ DECISION_REQUEST : receives
   DECISION_REQUEST ||--o{ DECISION_RUN : produces
   POLICY_VERSION ||--o{ DECISION_RUN : evaluated_by
   DECISION_RUN ||--o{ DECISION_RULE_TRACE : emits
@@ -591,7 +591,7 @@ Use **one PostgreSQL database** with logical schemas, through the official `gora
 
 | Schema | Core tables | Notes |
 |---|---|---|
-| `identity` | `users`, `roles`, `user_roles`, `api_clients` | Credential/token metadata is not exposed to consumers. |
+| `identity` | `users`, `roles`, `user_roles`, `user_approval_scopes` | Credential/token metadata is not exposed to consumers. |
 | `catalog` | `products` | Unique product code and active state. |
 | `dictionary` | `schema_state`, `variables`, `variable_versions` (RF-005). Feature formulas (RF-011) live in code, not in a table: see 8.2 | Type, nullability, scale, unit, valid range; append-only versions with a global schema version (8.1). |
 | `policy` | `policy_packages`, `policy_versions` (RF-006), `rac_rules` (RF-007), `scorecards`, `scorecard_characteristics`, `scorecard_bins` (RF-008), `decision_matrix_rows` (RF-009), `test_cases` (RF-010), `active_policy_bindings` | Relational constraints & version references. |
@@ -618,21 +618,21 @@ Use **one PostgreSQL database** with logical schemas, through the official `gora
 
 ### 7.2 Mandatory constraints
 
-- Unique `(product_id, policy_version_number)` within the scope of the related package.
+- Unique `(package_id, version_number)` on `policy.policy_versions` (with `UNIQUE (product_id, scope)` on `policy.policy_packages`).
 - Exactly one **active pointer** per product+scope for the MVP (`active_policy_bindings` has a unique key). The pointer never points to a draft.
 - Unique `(policy_version_id, rule_code)`.
 - Unique `(policy_version_id, characteristic_code, bin_order)`.
 - Validate score bin overlap/gaps in the application layer with explicit tests. Use DB constraints if the range representation supports it.
 - Unique `(request_id, actor_id)` to prevent double voting: one person gets only one action per request, which is stricter than per step (implemented in RF-019, Section 11.6 and ADR 0020).
-- Unique `(api_client_id, idempotency_key)`.
+- Unique `(client_id, idempotency_key)` on `decision.requests`.
 - `decision.runs` must reference `policy_version_id`, `policy_checksum`, and the normalized input snapshot.
 
 ### 7.3 Initial indexing
 
 - Product code, package/product foreign keys, active policy bindings.
 - Approval request: `(status, submitted_at DESC)`, `current_step`, `(product_code, submitted_at DESC)`; approval action: `(request_id, created_at)`.
-- Decision history: `(application_id, created_at DESC)`, `(policy_version_id, created_at DESC)`.
-- Audit events: `(aggregate_type, aggregate_id, occurred_at)`.
+- Decision history: `(application_id, created_at DESC)`, `(policy_version_id, created_at DESC)`, `(client_id, created_at DESC)`.
+- Audit events: `(aggregate_type, aggregate_id, occurred_at)`, `(occurred_at DESC)`, partial `(actor_id, occurred_at DESC)`.
 
 **Do not create an index for every JSONB field without a real query.** After volume grows, consider time-based partitioning on decision audit/runs, based on measurements.
 
@@ -909,7 +909,7 @@ flowchart TD
 | Category | Values | Meaning |
 |---|---|---|
 | Business result | `APPROVE`, `REFER`, `REJECT` | Policy evaluation succeeded. |
-| Processing state | `RECEIVED`, `COMPLETED`, `FAILED` | Internal request/run lifecycle. |
+| Processing state | `COMPLETED` (design also considered `RECEIVED`, `FAILED`) | Internal run status; only `COMPLETED` rows are committed (see 10.7). |
 | System errors | `INPUT_VALIDATION_ERROR`, `POLICY_NOT_ACTIVE`, `POLICY_CONFIGURATION_ERROR`, `EVALUATION_ERROR`, `IDEMPOTENCY_CONFLICT`, `FORBIDDEN` | The evaluation did not produce a valid business decision. |
 
 **Do not** turn a failure from PostgreSQL, the parser, a timeout, or a bug into `REJECT`, because that disguises a technical incident as a risk assessment of the customer.
@@ -1421,7 +1421,7 @@ This example assumes `base_score = 350.00` and synthetic bins: 350 + 85 + 150 + 
 
 ### 13.5 Idempotency rules
 
-- The key is scoped by `(api_client_id, idempotency_key)`. Store the request payload hash.
+- The key is scoped by `(client_id, idempotency_key)`. Store the request payload hash.
 - Same key + same payload → the same decision response, without re-evaluation.
 - Same key + different payload → `409 IDEMPOTENCY_CONFLICT`.
 - If a duplicate request arrives while the first request is still in progress, use bounded waiting or an explicit retriable conflict. Do not produce two decision runs.
@@ -1782,7 +1782,7 @@ Findings that are not fixed now are recorded in `docs/BACKLOG.md`: security (log
 - [x] **RF-025 CI/CD and local run.** GitHub Actions, Goravel/Fiber build + HTTP tests, Docker image build for release (if relevant), Compose agent test/runbook, Artisan migration check, **Redocly OpenAPI 3.1 lint + regenerate Postman + byte/diff parity + operationId coverage checks**; CI uses a unique project namespace and a disposable test DB. The first Swagger/Postman tooling is created in DX-001, **not** deferred to RF-025. **Done on branch `feature/RF-025-ci-cd-local-run`** (on top of RF-024, merged into `main` through PR #10): `.github/workflows/ci.yml` (parallel jobs, a unique Compose project per run), `scripts/ci.sh`, `docs-check.sh`, `contract-check.sh`, `migration-check.sh`, `image-check.sh`, `vuln-check.sh` with `scripts/vuln-baseline.txt`, Dependabot, the PR template, API documentation coverage tests, `app/preflight`, OpenAPI 0.20.1. Section 16.4, `docs/CI.md`, `docs/adr/0026-ci-pipeline-and-quality-gates.md`.
 - [x] **RF-026 Developer experience & demo.** README, architecture diagrams, ADRs, synthetic fixtures, demo walkthrough and screenshots/API sample output. **Done on branch `feature/RF-026-developer-experience-demo`** (on top of RF-025, merged into `main` through PR #10): `scripts/demo.sh` (a twelve-step story on a new Compose project), synthetic fixtures in `scripts/demo/applications/` with their test, `docs/DEMO.md` with real output, an updated README and diagrams, no screenshots. Section 16.5, `docs/adr/0027-demo-and-developer-experience.md`.
 
-**Milestone completion rule:** do not continue if the previous release gate has not passed, unless there is a reason recorded in an ADR/issue. **M1 is done and merged** according to the repository status of 17 November 2026 (PR #1..#4). DX-001 is also done. M1 to M4 are merged. RF-022 to RF-026 and the M5 validation are on `feature/M5-hardening` (Section 17.5). Do not recreate tickets that are already done. Every HTTP API ticket after that must meet the documentation parity in Section 5.6.
+**Milestone completion rule:** do not continue if the previous release gate has not passed, unless there is a reason recorded in an ADR/issue. **M1 to M5 and OPS-01 to OPS-06 are merged to `main`** (PR #1..#17, followed by REV-01 and doc alignment through PR #21). Do not recreate tickets that are already done. Every HTTP API ticket after that must meet the documentation parity in Section 5.6.
 
 ---
 
@@ -1908,7 +1908,7 @@ Use example policies that are **only illustrations**, not the rules of a real fi
 
 - `base_score = 350.00`
 - `age_group`: 25–45 years → `+85.00`; other valid age groups must also have non-overlapping bins.
-- `dsr_ratio`: up to 0.30 → `+150.00`; other valid DSR intervals must also be explicitly covered.
+- `dsr_band` (variable `dsr_ratio`): below 0.30 → `+150.00`; other valid DSR intervals must also be explicitly covered.
 - `employment_tenure`: 24 months or more → `+100.00`; lower tenure has its own bin.
 
 ### 20.3 Illustrative matrix
@@ -1950,7 +1950,7 @@ Expansion must be driven by need and evidence of a bottleneck, not by adding too
 
 ## 22. Architectural Decision Records (ADR) to Maintain
 
-This is the planned ADR list. The numbers in this list are design labels. The ADRs already written are in `docs/adr/0001..0029` and use their own numbering (one per technical decision, from the Go version in 0001, which 0029 supersedes, to load shedding in 0028). The topics below are written as new ADRs when the decision is made:
+This is the planned ADR list. The numbers in this list are design labels. The ADRs already written are in `docs/adr/0001..0030` and use their own numbering (one per technical decision, from the Go version in 0001, which 0029 supersedes, to open decisions after M5 in 0030). The topics below are written as new ADRs when the decision is made:
 
 - **ADR-001:** Modular monolith over microservices.
 - **ADR-002:** PostgreSQL as the sole primary database for MVP, via Goravel Postgres driver.

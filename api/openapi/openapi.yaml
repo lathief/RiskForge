@@ -134,6 +134,7 @@ paths:
         - `riskforge_approval_actions_total{action}` and `riskforge_policy_publish_total`.
         - `riskforge_policy_cache_{hits,misses,loads,waits}_total` and `riskforge_policy_cache_entries`.
         - `riskforge_rate_limited_total{limiter}` and `riskforge_rate_limiter_table_full_total{limiter}`.
+        - `riskforge_requests_shed_total` and `riskforge_http_in_flight`.
         - `riskforge_uptime_seconds`, `riskforge_go_goroutines`, `riskforge_go_heap_alloc_bytes`.
       operationId: getMetrics
       x-required-permission: metrics:read
@@ -635,7 +636,7 @@ paths:
         Without `source_version_id` the ACTIVE version is copied, or the newest version when none
         is active. The change note is inherited unless `description` is given. The new draft is
         written against the current data dictionary schema version. Content sections
-        (RAC, scorecard, decision matrix) are copied once they exist (RF-007 to RF-009).
+        (RAC rules, scorecard, decision matrix, and golden test cases) are copied into the new draft.
       operationId: clonePolicy
       x-required-permission: policy:write
       requestBody:
@@ -772,8 +773,6 @@ paths:
           description: |
             `POLICY_VERSION_FROZEN`: the version is not a DRAFT (also a second or concurrent submit).
             `APPROVAL_WORKFLOW_NOT_CONFIGURED`: the product and policy scope have no approval workflow.
-            `APPROVAL_STATE_CONFLICT`: an approval request already exists for the version although it is a DRAFT
-            (the database refused the second request); logged as an integrity alert, nothing was recorded.
           headers:
             X-Request-ID: { $ref: "#/components/headers/XRequestID" }
           content:
@@ -832,8 +831,8 @@ paths:
         rejected (`unsupported_syntax`). The expression must be boolean and well typed against the
         dictionary version the draft is pinned to (`dictionary_schema_version`). `action` says what
         a failed rule does: `REJECT` ends the evaluation with a rejection, `REFER` sends the
-        application to manual review and scoring continues. Rules are only checked here, not run;
-        evaluation arrives with RF-012.
+        application to manual review and scoring continues. Rules are checked here; evaluation runs
+        during simulation and decision requests.
 
         Issue codes for `expression`: `required`, `too_long`, `invalid_characters`, `syntax_error`,
         `unsupported_syntax`, `unknown_variable`, `type_error`. `message` carries the explanation.
@@ -1057,8 +1056,8 @@ paths:
         Nothing is stored unless the whole matrix is valid; every problem is reported with its path
         (`rows[1].min_score`). Sending the matrix the draft already has changes nothing. At least
         one row is required; remove a matrix with `DELETE`. Only a DRAFT can change (409
-        `POLICY_VERSION_FROZEN`). The matrix is checked, not run: lookup at decision time and the
-        precedence of RAC results over the matrix arrive with RF-013.
+        `POLICY_VERSION_FROZEN`). The matrix is checked here; lookup at decision time and the
+        precedence of RAC results over the matrix run during simulation and decision requests.
       operationId: replaceDecisionMatrix
       x-required-permission: policy:write
       requestBody:
@@ -1645,7 +1644,7 @@ paths:
     get:
       tags: [Approval]
       summary: Get an approval request
-      description: The request with the steps of its pinned workflow version, the state and approval count of each step, and every action. Diff against the active version arrives with RF-021.
+      description: The request with the steps of its pinned workflow version, the state and approval count of each step, and every action. For the diff against the active version, see `GET /approval-requests/{request_id}/review`.
       operationId: getApprovalRequest
       x-required-permission: approval:read
       x-alternative-permissions: [policy:submit]
@@ -1927,8 +1926,9 @@ paths:
           consulted, so a replay still works after the policy changed.
         - **Same key, different request:** `409 IDEMPOTENCY_CONFLICT`.
         - **A duplicate that arrives while the first request is still running** waits for it
-          (bounded by the 3 second request limit) and returns its decision. There is never a
-          second run for one key.
+          (bounded by the 2 second lock timeout; if it expires, `503 SERVICE_BUSY` with
+          `Retry-After: 1` is returned) and returns its decision. There is never a second run for
+          one key.
         - **No decision, no stored key:** an invalid request, an unknown product, a product with
           no active policy, or a technical failure rolls back and leaves the key unused, so a
           corrected retry with the same key is evaluated.
@@ -2490,7 +2490,8 @@ components:
       enum: [DRAFT, PENDING_APPROVAL, REJECTED, APPROVED, ACTIVE, ARCHIVED]
       description: |
         Lifecycle of SYSTEM_DESIGN.md 9.2. Only DRAFT can change. Submit moves DRAFT to
-        PENDING_APPROVAL; the later transitions are implemented in M4.
+        PENDING_APPROVAL; approval actions move it to REJECTED or, on final approval, atomically
+        through APPROVED to ACTIVE (archiving the previous ACTIVE version).
       example: DRAFT
     PolicyVersionSummary:
       type: object
@@ -2777,7 +2778,7 @@ components:
           type: object
           required: [page, per_page, total]
           properties:
-            page: { type: integer, minimum: 1 }
+            page: { type: integer, minimum: 1, maximum: 10000 }
             per_page: { type: integer, minimum: 1, maximum: 100 }
             total: { type: integer, minimum: 0 }
     FieldChange:
@@ -2921,7 +2922,7 @@ components:
             test_cases: { type: array, items: { $ref: "#/components/schemas/ItemChange" } }
         validation:
           type: object
-          description: The full validation report of the target, as `POST /policy-versions/{version_id}/validate` returns it.
+          description: Validation summary of the target (`valid`, `issues`, `golden_tests`, `pending_checks`), a subset of `POST /policy-versions/{version_id}/validate`.
           required: [valid, issues, golden_tests, pending_checks]
           properties:
             valid: { type: boolean }
@@ -3687,7 +3688,7 @@ components:
           type: object
           required: [page, per_page, total]
           properties:
-            page: { type: integer, minimum: 1 }
+            page: { type: integer, minimum: 1, maximum: 10000 }
             per_page: { type: integer, minimum: 1, maximum: 100 }
             total: { type: integer, minimum: 0 }
     SimulationRequest:
