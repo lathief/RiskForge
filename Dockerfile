@@ -19,7 +19,7 @@ RUN go build -trimpath \
     -ldflags "-s -w -X github.com/lathief/RiskForge/app/support.Version=${VERSION} -X github.com/lathief/RiskForge/app/support.Commit=${COMMIT}" \
     -o main .
 
-FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 # OS security fixes ahead of the pinned base image (OPS-06 / CVE-2026-140044):
 # - OpenSSL CVE-2026-124709 (HIGH, QUIC stream memory leak): fixed in 3.5.9-r2.
 # - BusyBox CVE-2026-140044 (HIGH, HTTP daemon document root disclosure): fixed in 1.37.0-r21
