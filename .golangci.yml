@@ -1,0 +1,34 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: standard
+  enable:
+    - gosec
+  settings:
+    errcheck:
+      exclude-functions:
+        - (io.Closer).Close
+        - (*os.File).Close
+        - fmt.Fprintf
+        - fmt.Fprintln
+    gosec:
+      excludes:
+        - G101 # false positives on config key names like jwt.secret
+        - G104 # covered by errcheck
+        - G115 # bounded config ints converted to int64/uint64
+        - G201 # parameterized SQL queries built from internal constant clauses
+        - G202 # parameterized SQL queries built from internal constant clauses
+        - G304 # config/asset paths validated by caller
+        - G306 # non-secret log/report files
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters:
+          - errcheck
+          - gosec
+      - path: database/migrations/
+        linters:
+          - gosec

@@ -1,10 +1,8 @@
 # Continuous integration of RiskForge (RF-025, SYSTEM_DESIGN.md 16.4, docs/CI.md).
 #
-# Every job calls one script of scripts/, which is also what `./scripts/ci.sh` runs on a developer
-# machine, so a failure here can be reproduced locally with the command in the job. Every job that
-# needs a database creates its own Compose project, named after the run (rf-test-ci-<run>-<job>),
-# with a new PostgreSQL that is removed with `down -v` on that project only; nothing is shared
-# between jobs or runs, and nothing is deployed or pushed.
+# Every job calls one script of scripts/ (or golangci-lint with .golangci.yml), so failures can
+# be reproduced locally. Every job that needs a database creates its own Compose project
+# (rf-test-ci-<run>-<job>), with a fresh PostgreSQL removed on exit; nothing is deployed here.
 name: CI
 
 on:
@@ -25,6 +23,12 @@ permissions:
 env:
   # Unique per run and per re-run, so Compose projects, networks, and volumes never collide.
   CI_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+  DOCKER_BUILDKIT: "1"
+  # Base images pinned by SHA-256 digest for supply-chain reproducibility.
+  GO_IMAGE: golang:1.26-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff
+  POSTGRES_IMAGE: postgres:18@sha256:c699303802144847d238196173655dbbecf7a96aeca1565f2b02eb671a1f0b6b
+  TRIVY_IMAGE: aquasec/trivy:0.58.1@sha256:ab70a02200597efa04748f210f793936eb647cbcdb0ea69cc30b226d6f5a22c7
+  ACTIONLINT_IMAGE: rhysd/actionlint:1.7.7@sha256:887a259a5a534f3c4f36cb02dca341673c6089431057242cdc931e9f133147e9
 
 jobs:
   docs:
@@ -42,7 +46,24 @@ jobs:
       - name: Check links, paths in code spans, and the lists of scripts and guides
         run: ./scripts/docs-check.sh
       - name: Lint the workflows (this file included)
-        run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.7 -color
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$ACTIONLINT_IMAGE" -color
+
+  lint:
+    name: golangci-lint and gosec
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Run golangci-lint (including gosec)
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: latest
 
   contract:
     name: OpenAPI, Postman, and contract tests
@@ -52,6 +73,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
+          restore-keys: ${{ runner.os }}-go-
       - run: ./scripts/init-dev-env.sh
       - name: Lint OpenAPI 3.1, regenerate Postman from scratch and compare bytes, run the contract tests
         run: ./scripts/contract-check.sh "rf-test-ci-${CI_ID}-contract"
@@ -90,6 +118,30 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  coverage:
+    name: Statement coverage threshold (>= 85%)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./scripts/init-dev-env.sh
+      - name: Run full coverage and enforce minimum threshold
+        run: ./scripts/coverage.sh "rf-test-ci-${CI_ID}-cov" --min-coverage 85
+
+  security:
+    name: Black-box security probe suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./scripts/init-dev-env.sh
+      - name: Run scripts/security-check.sh against a disposable stack
+        run: ./scripts/security-check.sh --project "rf-live-ci-${CI_ID}-sec"
+
   e2e:
     name: End to end on a new stack, then the Postman collection
     runs-on: ubuntu-latest
@@ -109,6 +161,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Set up Docker Buildx with GHA cache
+        uses: docker/setup-buildx-action@v3
+      - name: Warm BuildKit cache for release image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: false
+          load: true
+          tags: riskforge-cache-warm:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
       - name: Build the image and check it (nothing is pushed)
         run: ./scripts/image-check.sh
 
@@ -138,7 +201,7 @@ jobs:
   ci:
     name: CI passed
     if: always()
-    needs: [docs, contract, migrations, tests, e2e, image, vulnerabilities, vulnerabilities-image]
+    needs: [docs, lint, contract, migrations, tests, coverage, security, e2e, image, vulnerabilities, vulnerabilities-image]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
