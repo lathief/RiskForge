@@ -9633,7 +9633,7 @@
               "_postman_previewlanguage": "text"
             },
             {
-              "name": "`POLICY_VERSION_FROZEN`: the version is not a DRAFT (also a second or concurrent submit).\n`APPROVAL_WORKFLOW_NOT_CONFIGURED`: the product and policy scope have no approval workflow.",
+              "name": "`POLICY_VERSION_FROZEN`: the version is not a DRAFT (also a second or concurrent submit).\n`APPROVAL_WORKFLOW_NOT_CONFIGURED`: the product and policy scope have no approval workflow.\n`APPROVAL_STATE_CONFLICT`: an approval request already exists for the version although it is a DRAFT\n(the database refused the second request); logged as an integrity alert, nothing was recorded.",
               "originalRequest": {
                 "url": {
                   "path": [
@@ -24081,7 +24081,7 @@
               "_postman_previewlanguage": "json"
             },
             {
-              "name": "No approval request has this id.",
+              "name": "`APPROVAL_REQUEST_NOT_FOUND` (no approval request has this id), or\n`POLICY_VERSION_NOT_FOUND` / `POLICY_NOT_FOUND` if the referenced policy version cannot be resolved.",
               "originalRequest": {
                 "url": {
                   "path": [

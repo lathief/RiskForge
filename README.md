@@ -16,7 +16,7 @@ Bahasa Indonesia: [README.id.md](README.id.md) · Interactive API Reference: [Re
 
 Built as a **modular monolith** on Goravel v1.18 with the official Fiber HTTP driver and PostgreSQL 18, developed ticket by ticket with tests, ADRs, and verification evidence for every change. All data is synthetic.
 
-> **Status:** Milestones 1 to 5, operational hardening OPS-01 to OPS-06, and post-review fixes (REV-01) are merged to `main` (latest: PR #21). Open findings, with severity and the work that closes each one, are in [BACKLOG.md](docs/BACKLOG.md). See [Roadmap](#roadmap).
+> **Status:** Milestones 1 to 5, operational hardening OPS-01 to OPS-06, post-review fixes (REV-01), and Phase 1 quick wins & portfolio polish are complete (latest on `main`: PR #22; see [CHANGELOG.md](CHANGELOG.md)). Open findings, with severity and the work that closes each one, are in [BACKLOG.md](docs/BACKLOG.md). See [Roadmap](#roadmap).
 
 ## Architecture & lifecycle
 
@@ -176,7 +176,7 @@ All documentation is in English. The design, the ADRs, and the development guide
 | [TESTING.md](docs/TESTING.md), [COVERAGE.md](docs/COVERAGE.md) | How tests are organized, what each suite proves, and statement coverage. |
 | [CI.md](docs/CI.md), [SCRIPTS.md](docs/SCRIPTS.md) | The pipeline, the same gates on your machine, and every script. |
 | [STRESS.md](docs/STRESS.md), [SECURITY_TESTING.md](docs/SECURITY_TESTING.md), [BENCHMARK.md](docs/BENCHMARK.md) | Overload and recovery, where each security property is tested, and the performance baseline. |
-| [BACKLOG.md](docs/BACKLOG.md), [VERIFICATION.md](docs/VERIFICATION.md) | Open findings, and the evidence recorded for each accepted ticket. |
+| [BACKLOG.md](docs/BACKLOG.md), [VERIFICATION.md](docs/VERIFICATION.md), [CHANGELOG.md](CHANGELOG.md) | Open findings, ticket verification evidence, and release/phase changelog. |
 | [docs/README.md](docs/README.md) | Documentation index and what each folder contains. |
 | [docs/adr/](docs/adr/), [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md) | Architecture Decision Records and the full design specification. |
 | [DEVELOPMENT.md](docs/DEVELOPMENT.md) | Exact commands and conventions for developers and AI coding assistants. |

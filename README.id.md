@@ -16,7 +16,7 @@ English: [README.md](README.md) · Referensi API Interaktif: [Redoc (GitHub Page
 
 Dibangun sebagai **modular monolith** di atas Goravel v1.18 dengan driver HTTP Fiber resmi dan PostgreSQL 18. Proyek dikerjakan per tiket, dan setiap perubahan disertai tes, ADR, dan bukti verifikasi. Semua data sintetis.
 
-> **Status:** Milestone 1 sampai 5, hardening operasional OPS-01 sampai OPS-06, dan perbaikan pasca-tinjauan (REV-01) sudah di-merge ke `main` (terakhir PR #21). Temuan yang belum dikerjakan, lengkap dengan tingkat keparahan dan pekerjaan yang menutupnya, ada di [BACKLOG.md](docs/BACKLOG.md). Lihat [Roadmap](#roadmap).
+> **Status:** Milestone 1 sampai 5, hardening operasional OPS-01 sampai OPS-06, perbaikan pasca-tinjauan (REV-01), serta quick wins & polesan portofolio Fase 1 selesai (terakhir di `main`: PR #22; lihat [CHANGELOG.md](CHANGELOG.md)). Temuan yang belum dikerjakan, lengkap dengan tingkat keparahan dan pekerjaan yang menutupnya, ada di [BACKLOG.md](docs/BACKLOG.md). Lihat [Roadmap](#roadmap).
 
 ## Arsitektur & siklus hidup
 
@@ -176,7 +176,7 @@ Seluruh dokumentasi ditulis dalam bahasa Inggris. Desain, ADR, dan panduan penge
 | [TESTING.md](docs/TESTING.md), [COVERAGE.md](docs/COVERAGE.md) | Cara tes disusun, apa yang dibuktikan tiap suite, dan cakupan statement. |
 | [CI.md](docs/CI.md), [SCRIPTS.md](docs/SCRIPTS.md) | Pipeline, gerbang yang sama di mesin sendiri, dan setiap skrip. |
 | [STRESS.md](docs/STRESS.md), [SECURITY_TESTING.md](docs/SECURITY_TESTING.md), [BENCHMARK.md](docs/BENCHMARK.md) | Overload dan pemulihan, di mana tiap sifat keamanan diuji, dan baseline performa. |
-| [BACKLOG.md](docs/BACKLOG.md), [VERIFICATION.md](docs/VERIFICATION.md) | Temuan yang belum dikerjakan, dan bukti yang dicatat untuk setiap tiket. |
+| [BACKLOG.md](docs/BACKLOG.md), [VERIFICATION.md](docs/VERIFICATION.md), [CHANGELOG.md](CHANGELOG.md) | Temuan yang belum dikerjakan, bukti verifikasi tiap tiket, dan catatan perubahan rilis/fase. |
 | [docs/README.md](docs/README.md) | Indeks dokumentasi dan isi setiap folder. |
 | [docs/adr/](docs/adr/), [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md) | Architecture Decision Record dan spesifikasi desain lengkap. |
 | [DEVELOPMENT.md](docs/DEVELOPMENT.md) | Perintah dan konvensi persis untuk pengembang dan AI coding assistant. |

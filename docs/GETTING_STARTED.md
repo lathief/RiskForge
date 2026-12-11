@@ -26,10 +26,10 @@ cd RiskForge
 ## 3. Start the stack
 
 ```sh
-docker compose -p rf-dev --env-file .env.dev up -d
+docker compose -p rf-dev --env-file .env.dev up -d --wait
 ```
 
-The first start downloads modules and compiles the app, so wait a minute or two. `-p rf-dev` is the Compose project name; it keeps this environment's network and volumes separate from test environments (`rf-test-*`). PostgreSQL has no host port; only the API is published, on `127.0.0.1:3000`.
+The first start downloads modules and compiles the app; `--wait` holds until the `api` healthcheck (`/tmp/riskforge healthcheck`) passes. `-p rf-dev` is the Compose project name; it keeps this environment's network and volumes separate from test environments (`rf-test-*`). PostgreSQL has no host port; only the API is published, on `127.0.0.1:3000`.
 
 ```sh
 curl -fsS http://127.0.0.1:3000/health/live    # {"status":"ok"}  process is up
