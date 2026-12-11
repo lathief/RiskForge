@@ -24365,7 +24365,7 @@
           "request": {
             "name": "Metrics of the process in the Prometheus text format",
             "description": {
-              "content": "Counters, gauges, and histograms of this process (RF-023, SYSTEM_DESIGN.md 15.3), in the\nPrometheus text exposition format 0.0.4. The values are per process and restart at zero\nwhen it restarts. They hold counts and timings only, never an identifier, a user name, or\napplicant data. Only the operator (`metrics:read`, the admin role) may read them, with a\nbearer token; configure the scraper with that token.\n\n- `riskforge_http_requests_total{module,code}` and `riskforge_http_request_duration_seconds{module}`:\n  every request, including 401, 403, 404, 408, 422, 429, and 500.\n- `riskforge_decision_requests_total{outcome}` and `riskforge_decision_duration_seconds{outcome}`:\n  `APPROVE`, `REFER`, `REJECT`, `replayed`, and one value per failure (`input_error`,\n  `product_not_found`, `policy_not_active`, `idempotency_conflict`, `busy`, `policy_error`,\n  `evaluation_error`, `error`). A failure is never counted as `REJECT`.\n- `riskforge_approval_actions_total{action}` and `riskforge_policy_publish_total`.\n- `riskforge_policy_cache_{hits,misses,loads,waits}_total` and `riskforge_policy_cache_entries`.\n- `riskforge_rate_limited_total{limiter}` and `riskforge_rate_limiter_table_full_total{limiter}`.\n- `riskforge_requests_shed_total` and `riskforge_http_in_flight`.\n- `riskforge_uptime_seconds`, `riskforge_go_goroutines`, `riskforge_go_heap_alloc_bytes`.\n",
+              "content": "Counters, gauges, and histograms of this process (RF-023, SYSTEM_DESIGN.md 15.3), in the\nPrometheus text exposition format 0.0.4. The values are per process and restart at zero\nwhen it restarts. They hold counts and timings only, never an identifier, a user name, or\napplicant data. Only callers with `metrics:read` (`ADMIN` or the least-privilege\n`METRICS_SCRAPER` role) may read them, with a bearer token; configure the scraper with a\n`METRICS_SCRAPER` token.\n\n- `riskforge_http_requests_total{module,code}` and `riskforge_http_request_duration_seconds{module}`:\n  every request, including 401, 403, 404, 408, 422, 429, and 500.\n- `riskforge_decision_requests_total{outcome}` and `riskforge_decision_duration_seconds{outcome}`:\n  `APPROVE`, `REFER`, `REJECT`, `replayed`, and one value per failure (`input_error`,\n  `product_not_found`, `policy_not_active`, `idempotency_conflict`, `busy`, `policy_error`,\n  `evaluation_error`, `error`). A failure is never counted as `REJECT`.\n- `riskforge_approval_actions_total{action}` and `riskforge_policy_publish_total`.\n- `riskforge_policy_cache_{hits,misses,loads,waits}_total` and `riskforge_policy_cache_entries`.\n- `riskforge_rate_limited_total{limiter}` and `riskforge_rate_limiter_table_full_total{limiter}`.\n- `riskforge_requests_shed_total` and `riskforge_http_in_flight`.\n- `riskforge_uptime_seconds`, `riskforge_go_goroutines`, `riskforge_go_heap_alloc_bytes` (via `runtime/metrics` without STW pause).\n- `riskforge_db_pool_{max_open,open,in_use,idle}_connections` and `riskforge_db_pool_{wait_count,wait_duration_seconds,max_idle_closed,max_lifetime_closed}_total`.\n",
               "type": "text/plain"
             },
             "url": {
@@ -24747,6 +24747,15 @@
                 {
                   "disabled": true,
                   "description": {
+                    "content": "Keyset pagination token (`start` to begin cursor mode without `COUNT(*)`, or `meta.next_cursor` from a previous page). Cannot be combined with `page`.",
+                    "type": "text/plain"
+                  },
+                  "key": "cursor",
+                  "value": "string"
+                },
+                {
+                  "disabled": true,
+                  "description": {
                     "content": "",
                     "type": "text/plain"
                   },
@@ -24862,6 +24871,15 @@
                       },
                       "key": "order",
                       "value": "asc"
+                    },
+                    {
+                      "disabled": true,
+                      "description": {
+                        "content": "Keyset pagination token (`start` to begin cursor mode without `COUNT(*)`, or `meta.next_cursor` from a previous page). Cannot be combined with `page`.",
+                        "type": "text/plain"
+                      },
+                      "key": "cursor",
+                      "value": "string"
                     },
                     {
                       "disabled": true,
@@ -25003,6 +25021,15 @@
                     {
                       "disabled": true,
                       "description": {
+                        "content": "Keyset pagination token (`start` to begin cursor mode without `COUNT(*)`, or `meta.next_cursor` from a previous page). Cannot be combined with `page`.",
+                        "type": "text/plain"
+                      },
+                      "key": "cursor",
+                      "value": "string"
+                    },
+                    {
+                      "disabled": true,
+                      "description": {
                         "content": "",
                         "type": "text/plain"
                       },
@@ -25136,6 +25163,15 @@
                       },
                       "key": "order",
                       "value": "asc"
+                    },
+                    {
+                      "disabled": true,
+                      "description": {
+                        "content": "Keyset pagination token (`start` to begin cursor mode without `COUNT(*)`, or `meta.next_cursor` from a previous page). Cannot be combined with `page`.",
+                        "type": "text/plain"
+                      },
+                      "key": "cursor",
+                      "value": "string"
                     },
                     {
                       "disabled": true,
@@ -25277,6 +25313,15 @@
                     {
                       "disabled": true,
                       "description": {
+                        "content": "Keyset pagination token (`start` to begin cursor mode without `COUNT(*)`, or `meta.next_cursor` from a previous page). Cannot be combined with `page`.",
+                        "type": "text/plain"
+                      },
+                      "key": "cursor",
+                      "value": "string"
+                    },
+                    {
+                      "disabled": true,
+                      "description": {
                         "content": "",
                         "type": "text/plain"
                       },
@@ -25401,6 +25446,15 @@
                       },
                       "key": "order",
                       "value": "asc"
+                    },
+                    {
+                      "disabled": true,
+                      "description": {
+                        "content": "Keyset pagination token (`start` to begin cursor mode without `COUNT(*)`, or `meta.next_cursor` from a previous page). Cannot be combined with `page`.",
+                        "type": "text/plain"
+                      },
+                      "key": "cursor",
+                      "value": "string"
                     },
                     {
                       "disabled": true,
@@ -25538,6 +25592,15 @@
                       },
                       "key": "order",
                       "value": "asc"
+                    },
+                    {
+                      "disabled": true,
+                      "description": {
+                        "content": "Keyset pagination token (`start` to begin cursor mode without `COUNT(*)`, or `meta.next_cursor` from a previous page). Cannot be combined with `page`.",
+                        "type": "text/plain"
+                      },
+                      "key": "cursor",
+                      "value": "string"
                     },
                     {
                       "disabled": true,
@@ -25681,6 +25744,15 @@
                 {
                   "disabled": true,
                   "description": {
+                    "content": "Keyset pagination token (`start` to begin cursor mode without `COUNT(*)`, or `meta.next_cursor` from a previous page). Cannot be combined with `page`.",
+                    "type": "text/plain"
+                  },
+                  "key": "cursor",
+                  "value": "string"
+                },
+                {
+                  "disabled": true,
+                  "description": {
                     "content": "",
                     "type": "text/plain"
                   },
@@ -25787,6 +25859,15 @@
                       },
                       "key": "to",
                       "value": "2026-11-22T00:00:00Z"
+                    },
+                    {
+                      "disabled": true,
+                      "description": {
+                        "content": "Keyset pagination token (`start` to begin cursor mode without `COUNT(*)`, or `meta.next_cursor` from a previous page). Cannot be combined with `page`.",
+                        "type": "text/plain"
+                      },
+                      "key": "cursor",
+                      "value": "string"
                     },
                     {
                       "disabled": true,
@@ -25919,6 +26000,15 @@
                     {
                       "disabled": true,
                       "description": {
+                        "content": "Keyset pagination token (`start` to begin cursor mode without `COUNT(*)`, or `meta.next_cursor` from a previous page). Cannot be combined with `page`.",
+                        "type": "text/plain"
+                      },
+                      "key": "cursor",
+                      "value": "string"
+                    },
+                    {
+                      "disabled": true,
+                      "description": {
                         "content": "",
                         "type": "text/plain"
                       },
@@ -26043,6 +26133,15 @@
                       },
                       "key": "to",
                       "value": "2026-11-22T00:00:00Z"
+                    },
+                    {
+                      "disabled": true,
+                      "description": {
+                        "content": "Keyset pagination token (`start` to begin cursor mode without `COUNT(*)`, or `meta.next_cursor` from a previous page). Cannot be combined with `page`.",
+                        "type": "text/plain"
+                      },
+                      "key": "cursor",
+                      "value": "string"
                     },
                     {
                       "disabled": true,
@@ -26175,6 +26274,15 @@
                     {
                       "disabled": true,
                       "description": {
+                        "content": "Keyset pagination token (`start` to begin cursor mode without `COUNT(*)`, or `meta.next_cursor` from a previous page). Cannot be combined with `page`.",
+                        "type": "text/plain"
+                      },
+                      "key": "cursor",
+                      "value": "string"
+                    },
+                    {
+                      "disabled": true,
+                      "description": {
                         "content": "",
                         "type": "text/plain"
                       },
@@ -26290,6 +26398,15 @@
                       },
                       "key": "to",
                       "value": "2026-11-22T00:00:00Z"
+                    },
+                    {
+                      "disabled": true,
+                      "description": {
+                        "content": "Keyset pagination token (`start` to begin cursor mode without `COUNT(*)`, or `meta.next_cursor` from a previous page). Cannot be combined with `page`.",
+                        "type": "text/plain"
+                      },
+                      "key": "cursor",
+                      "value": "string"
                     },
                     {
                       "disabled": true,
@@ -26418,6 +26535,15 @@
                       },
                       "key": "to",
                       "value": "2026-11-22T00:00:00Z"
+                    },
+                    {
+                      "disabled": true,
+                      "description": {
+                        "content": "Keyset pagination token (`start` to begin cursor mode without `COUNT(*)`, or `meta.next_cursor` from a previous page). Cannot be combined with `page`.",
+                        "type": "text/plain"
+                      },
+                      "key": "cursor",
+                      "value": "string"
                     },
                     {
                       "disabled": true,

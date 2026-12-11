@@ -122,8 +122,9 @@ paths:
         Counters, gauges, and histograms of this process (RF-023, SYSTEM_DESIGN.md 15.3), in the
         Prometheus text exposition format 0.0.4. The values are per process and restart at zero
         when it restarts. They hold counts and timings only, never an identifier, a user name, or
-        applicant data. Only the operator (`metrics:read`, the admin role) may read them, with a
-        bearer token; configure the scraper with that token.
+        applicant data. Only callers with `metrics:read` (`ADMIN` or the least-privilege
+        `METRICS_SCRAPER` role) may read them, with a bearer token; configure the scraper with a
+        `METRICS_SCRAPER` token.
 
         - `riskforge_http_requests_total{module,code}` and `riskforge_http_request_duration_seconds{module}`:
           every request, including 401, 403, 404, 408, 422, 429, and 500.
@@ -135,7 +136,8 @@ paths:
         - `riskforge_policy_cache_{hits,misses,loads,waits}_total` and `riskforge_policy_cache_entries`.
         - `riskforge_rate_limited_total{limiter}` and `riskforge_rate_limiter_table_full_total{limiter}`.
         - `riskforge_requests_shed_total` and `riskforge_http_in_flight`.
-        - `riskforge_uptime_seconds`, `riskforge_go_goroutines`, `riskforge_go_heap_alloc_bytes`.
+        - `riskforge_uptime_seconds`, `riskforge_go_goroutines`, `riskforge_go_heap_alloc_bytes` (via `runtime/metrics` without STW pause).
+        - `riskforge_db_pool_{max_open,open,in_use,idle}_connections` and `riskforge_db_pool_{wait_count,wait_duration_seconds,max_idle_closed,max_lifetime_closed}_total`.
       operationId: getMetrics
       x-required-permission: metrics:read
       responses:
@@ -2150,6 +2152,10 @@ paths:
         - name: order
           in: query
           schema: { type: string, enum: [asc, desc], default: desc, example: asc }
+        - name: cursor
+          in: query
+          description: Keyset pagination token (`start` to begin cursor mode without `COUNT(*)`, or `meta.next_cursor` from a previous page). Cannot be combined with `page`.
+          schema: { type: string }
         - name: page
           in: query
           schema: { type: integer, minimum: 1, maximum: 10000, default: 1 }
@@ -2207,6 +2213,10 @@ paths:
           in: query
           description: Only decisions before this time. Must be after `from`. RFC 3339; URL-encode a `+` offset as `%2B`.
           schema: { type: string, format: date-time, example: "2026-11-22T00:00:00Z" }
+        - name: cursor
+          in: query
+          description: Keyset pagination token (`start` to begin cursor mode without `COUNT(*)`, or `meta.next_cursor` from a previous page). Cannot be combined with `page`.
+          schema: { type: string }
         - name: page
           in: query
           schema: { type: integer, minimum: 1, maximum: 10000, default: 1 }
@@ -2279,7 +2289,7 @@ components:
         username: { type: string }
         roles:
           type: array
-          items: { type: string, enum: [ADMIN, RISK_ANALYST, RISK_APPROVER, AUDITOR, API_CONSUMER] }
+          items: { type: string, enum: [ADMIN, RISK_ANALYST, RISK_APPROVER, AUDITOR, API_CONSUMER, METRICS_SCRAPER] }
         permissions:
           type: array
           items: { type: string }
@@ -2360,6 +2370,16 @@ components:
         page: { type: integer, minimum: 1, maximum: 10000 }
         per_page: { type: integer, minimum: 1, maximum: 100 }
         total: { type: integer, minimum: 0 }
+
+    AuditPageMeta:
+      type: object
+      required: [per_page]
+      description: Pagination metadata for audit lists. Offset mode returns `page`, `per_page`, `total` (and `next_cursor` when more rows follow); cursor mode (`?cursor=...`) skips `COUNT(*)` and returns `per_page` and `next_cursor` (`null` on the last page).
+      properties:
+        page: { type: integer, minimum: 1, maximum: 10000 }
+        per_page: { type: integer, minimum: 1, maximum: 100 }
+        total: { type: integer, minimum: 0 }
+        next_cursor: { type: [string, "null"] }
 
     VariableCode:
       type: string
@@ -4195,7 +4215,7 @@ components:
         data:
           type: array
           items: { $ref: "#/components/schemas/AuditEvent" }
-        meta: { $ref: "#/components/schemas/PageMeta" }
+        meta: { $ref: "#/components/schemas/AuditPageMeta" }
     AuditDecision:
       type: object
       required: [decision_id, created_at, application_id, product_code, policy_version, final_decision, risk_grade, total_score, reason_codes]
@@ -4247,7 +4267,7 @@ components:
         data:
           type: array
           items: { $ref: "#/components/schemas/AuditDecision" }
-        meta: { $ref: "#/components/schemas/PageMeta" }
+        meta: { $ref: "#/components/schemas/AuditPageMeta" }
   responses:
     Unauthenticated:
       description: Missing, malformed, tampered, or expired token, or the user is disabled.

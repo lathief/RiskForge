@@ -2,7 +2,32 @@
 
 All notable changes to **RiskForge** are documented in this file.
 
-## [Unreleased] — Phase 1: Quick Wins & Portfolio Polish
+## [Unreleased] — Phase 2: Production Hardening & Performance Tuning
+
+### Performance & Database Tuning (Item 5)
+- **Decoupled `Evaluate` hot path (`app/modules/decision/application/evaluation_service.go`, `app/modules/decision/infrastructure/decision_repository.go`)**: added lock-free fast-path `FindByKey` replay lookup (skipping transactions and policy resolution on replays), moved `ResolveActive` (and cold-cache compilation) outside `WithinTransaction`, and combined `decision.runs` + `decision.rule_traces` inserts into a single writable CTE.
+- **Single-query active reference (`app/modules/policy/application/active_policy.go`, `app/modules/policy/infrastructure/policy_repository.go`)**: collapsed product lookup and active policy binding resolution into one `LEFT JOIN` query.
+- **N+1 & JSONB over-fetch elimination**: rewrote `PolicyRepository.ListPackages` with `LEFT JOIN LATERAL` (omitting `v.snapshot::text` in both `ListPackages` and `ListVersions`), and batched `WorkflowRepository.ListDefinitions`, `WorkflowRepository.FindStepsByVersionIDs`, and `RequestRepository.assemble` using `= ANY($1::uuid[])`.
+- **Composite indexes, keyset pagination & partitioning readiness (`database/migrations/20261211000001_add_performance_indexes_and_partition_helpers.go`)**: added composite indexes on `decision.runs` and `audit.events`, backward-compatible O(1) `?cursor=` keyset pagination on `GET /api/v1/audit/events` and `GET /api/v1/audit/decisions`, plus `audit.ensure_monthly_partition(regclass, date)` and append-only monthly range-partitioned archive tables (`audit.events_archive`, `decision.runs_archive`).
+
+### CPU, Concurrency & Runtime Metrics (Item 6)
+- **Single AST parse (`app/modules/ruleengine/check.go`, `evaluate.go`)**: `CompileRules` reuses the `*parser.Tree` returned by `analyze`, removing the duplicate `parser.Parse` pass.
+- **Lock-free `InFlight` gate (`app/http/middleware/in_flight.go`)**: replaced `sync.Mutex` with lock-free `atomic.Int64` CAS loops.
+- **Non-STW runtime metrics & DB pool stats (`app/platform/metrics/metrics.go`, `routes/metrics.go`)**: replaced `runtime.ReadMemStats` with `runtime/metrics.Read` and exported `sql.DBStats` gauges/counters (`riskforge_db_pool_*`).
+- **Sharded rate limiter (`app/platform/ratelimit/limiter.go`)**: replaced the single global mutex and full-map sweep with 64 FNV-1a shards, atomic `MaxKeys` cap, and O(1) sampled eviction (`128` entries per sweep).
+
+### Security, Shutdown & Container Hardening (Item 7)
+- **Explicit DB pool shutdown (`app/platform/lifecycle/runner.go`, `bootstrap/app.go`)**: added `DBShutdownRunner` (priority `+50`, strictly after HTTP server `0`) to call `sqlDB.Close()` during graceful shutdown.
+- **Anti-XFF spoofing & CORS lockdown (`config/http.go`, `app/http/middleware/rate_limit.go`, `activity_log.go`, `config/cors.go`, `app/support/config_validator.go`)**: added right-to-left `X-Forwarded-For` parsing stripping `HTTP_TRUSTED_PROXIES` hops (and single-value enforcement for `X-Real-IP`); removed wildcard `*` CORS defaults and enforced explicit allowlist validation outside `local`/`testing`.
+- **Least-privilege `/metrics` role & JSON framework logs (`app/modules/identity/domain/role.go`, `permission.go`, `database/migrations/20261211000002_add_metrics_scraper_role.go`, `config/logging.go`)**: added `METRICS_SCRAPER` role (`metrics:read` only) with DB `CHECK` constraint, and routed Goravel framework logs to `stdout` JSON when `LOG_FILES=false`.
+- **Distroless runtime & non-root compose (`Dockerfile`, `scripts/image-check.sh`, `compose.yaml`, `scripts/init-dev-env.sh`)**: migrated runtime stage to `gcr.io/distroless/static-debian12:nonroot` (`USER 65532:65532`, no shell/apk, 0 OS CVEs) and removed `CAP_DAC_OVERRIDE` from `compose.yaml` by running as host `UID:GID`.
+
+### CI/CD & Release Provenance (Item 8)
+- **Hardened CI (`.github/workflows/ci.yml`, `.golangci.yml`, `scripts/coverage.sh`)**: pinned all CI container images by `@sha256:` digest, enabled BuildKit and Go caches, added `golangci-lint` (with `gosec`), `scripts/coverage.sh --min-coverage 85`, and `scripts/security-check.sh`.
+- **GHCR release pipeline (`.github/workflows/release.yml`)**: automated tagged releases to GHCR with BuildKit provenance, SPDX SBOM (`anchore/sbom-action`), and keyless Cosign signing + SBOM attestation (`sigstore/cosign-installer`).
+- Documented all Phase 2 architectural decisions in `docs/adr/0031-phase-2-hardening-and-performance.md` and synchronized `api/openapi/openapi.yaml`, Postman collection, `README.md`, `README.id.md`, `docs/ARCHITECTURE.md`, `docs/BENCHMARK.md`, `docs/CI.md`, `docs/SCRIPTS.md`, and `.env.example`.
+
+## [Phase 1] — 2026-12-11 (PR #24, PR #25) — Quick Wins & Portfolio Polish
 
 ### Fixed
 - **`ApprovalRequestController.Submit` (`app/http/controllers/approval_request_controller.go`)**: now maps `ErrRequestExists` to HTTP `409 APPROVAL_STATE_CONFLICT` (instead of `500 INTERNAL_ERROR`) and constructs the submitted version response directly from `SubmittedPolicy` returned by `RequestService.Submit`, eliminating the post-commit `GetVersion` database read.

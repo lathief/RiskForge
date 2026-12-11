@@ -13,13 +13,16 @@ Every gate that needs a database makes its own Compose project with a new Postgr
 | Job | Command | What fails it | About |
 |---|---|---|---|
 | `docs` | `./scripts/docs-check.sh` (and `--self-test`, `benchmark.sh --self-test`, actionlint on the workflows) | A broken relative link or heading anchor, a `code span` that names a missing repository path, a file of `scripts/` (also in its subfolders) not named in `docs/SCRIPTS.md`, a guide not listed in `docs/README.md`, a workflow error | 1 min |
+| `lint` | `golangci-lint` (`.golangci.yml` with `gosec`) | Static analysis, error-handling, or `gosec` security linter findings | 2 min |
 | `contract` | `./scripts/contract-check.sh` | OpenAPI 3.1 lint error or warning; the Postman collection regenerated from scratch differs from the committed one; a route, spec, or collection mismatch; a missing or duplicate `operationId`, summary, or tag; a secured operation without `401`, `403`, `408`, `500`; a rate-limited one without `429`; a permission claim the code does not honour; then `generate-postman.sh` and `git diff --exit-code api/postman` | 6 min |
 | `migrations` | `./scripts/migration-check.sh` | A migration that cannot be applied, a second `migrate` that does something, a rollback step that fails or changes nothing, objects left behind, or up-down-up giving another schema | 6 min |
 | `tests` | `./scripts/test.sh --repeat 3` | `gofmt` or `go vet` findings, a failing test or a data race anywhere (unit, PostgreSQL integration, golden cases, HTTP, contract), or a failing concurrency test in three repeated runs | 30 min |
+| `coverage` | `./scripts/coverage.sh --min-coverage 85` | Combined unit + integration statement coverage drops below `85%` | 8 min |
+| `security` | `./scripts/security-check.sh --project rf-live-ci-<run>-sec` | Any of the black-box security probes (forged JWTs, RBAC matrix, injection, oversized bodies, CORS, headers, XFF spoofing, redaction) fails | 6 min |
 | `e2e` | `./scripts/e2e.sh --project rf-live-ci-<run>` | Any of the 130 end-to-end checks on a new stack (M1 to M5), or the Postman collection run against it | 6 min |
-| `image` | `./scripts/image-check.sh` | The release image does not build, contains a `.env`, the contract, or Swagger UI, runs as root (or not `USER 10001:10001`), starts with docs enabled in production, without its key, or with `DB_SSLMODE=disable` in production, cannot migrate or connect over TLS, is missing `VERSION`/`COMMIT` in the `starting` event, fails `HEALTHCHECK` (`main healthcheck`), is not ready, serves `/swagger`, lacks security headers, writes log files, does not answer `503 draining` during `SHUTDOWN_DRAIN_MS`, or does not stop cleanly | 6 min |
+| `image` | BuildKit cache warm + `./scripts/image-check.sh` | The distroless release image does not build, contains `/bin/sh`, `.env`, the contract, or Swagger UI, runs as root (or not numeric `USER 65532:65532`), starts with docs enabled in production, without its key, or with `DB_SSLMODE=disable` in production, cannot migrate or connect over TLS, is missing `VERSION`/`COMMIT` in the `starting` event, fails `HEALTHCHECK` (`main healthcheck`), is not ready, serves `/swagger`, lacks security headers, writes log files, does not answer `503 draining` during `SHUTDOWN_DRAIN_MS`, or does not stop cleanly | 5 min |
 | `vulnerabilities` | `./scripts/vuln-check.sh` | A reachable vulnerability that is not in `scripts/vuln-baseline.txt` | 4 min |
-| `vulnerabilities-image` | `./scripts/vuln-check.sh --image` | Trivy finds a fixed HIGH or CRITICAL OS package vulnerability in the release image, or cannot run. Blocking since it passed on GitHub (PR #10); it was `continue-on-error` before | 6 min |
+| `vulnerabilities-image` | `./scripts/vuln-check.sh --image` | Trivy finds a fixed HIGH or CRITICAL OS package vulnerability in the release image, or cannot run | 4 min |
 | `ci` | (a status job) | Any of the required jobs above did not succeed | seconds |
 
 The jobs run in parallel. Make the status `CI passed` the required check of the protected branch: it is the one name that stays the same when a job is added, and it waits for every job, `vulnerabilities-image` included. On GitHub: Settings, Branches (or Rules), a rule for `main` that requires a pull request and the status check `CI passed`. At the merge of M5 (PR #10) `main` had no such rule yet; it is a setting of the repository owner, not of this repository's files.
@@ -55,17 +58,16 @@ The first `govulncheck` scan of this repository (RF-025) found 26 reachable vuln
 
 The pipeline blocks new findings and keeps these visible. Dependabot opens the pull requests (`.github/dependabot.yml`) and each goes through this pipeline.
 
-**Interactive API Docs (GitHub Pages).** `.github/workflows/pages.yml` builds a static Redoc bundle from `api/openapi/openapi.yaml` using `redocly/cli:2.79.0` on pushes to `main` (and `workflow_dispatch`) and publishes it to GitHub Pages.
+**Interactive API Docs (GitHub Pages).** `.github/workflows/pages.yml` builds a static Redoc bundle from `api/openapi/openapi.yaml` using digest-pinned `redocly/cli:2.79.0` on pushes to `main` (and `workflow_dispatch`) and publishes it to GitHub Pages.
+
+**Release provenance (GHCR + SBOM + Cosign).** `.github/workflows/release.yml` runs on semantic version tags (`v*.*.*`) and `workflow_dispatch`: it builds and pushes the distroless image to `ghcr.io/<owner>/riskforge` with BuildKit provenance, generates an SPDX JSON SBOM (`anchore/sbom-action`), uploads it as a 90-day artifact, and signs both the image digest and the SBOM attestation with keyless Cosign OIDC (`sigstore/cosign-installer`).
 
 **Weekly scan (OPS-05, REL-15).** `.github/workflows/scheduled-scan.yml` runs the two vulnerability jobs every Monday at 03:17 UTC, and on demand (`workflow_dispatch`), with `./scripts/vuln-check.sh --strict-baseline`. Without the flag a line of the baseline that the scan no longer finds is only printed; with it the run fails, so an upstream fix (a Goravel release that removes SEC-15) is noticed within a week and the line is deleted. It is a separate workflow so that `ci.yml` and the status `CI passed` stay as they are. A red scheduled run blocks nothing; it is a notice to the repository owner, who reruns `./scripts/vuln-check.sh --strict-baseline` locally and fixes the dependency or the baseline in a pull request.
 
 ## Known limits
 
-- **Trivy depends on its database download** (`mirror.gcr.io`). The machine that built this pipeline could not reach it, so the job was non-blocking until it passed on GitHub in PR #10; it is now blocking and part of `CI passed`. If the mirror is down, the job fails with exit code 2 (could not run), not 1 (findings; Trivy's internal exit code 10 is mapped to 1 by `scripts/vuln-check.sh`).
-- **The first runs on GitHub (PR #10) found two differences of environment** that local runs on Docker Desktop cannot show, because Docker Desktop presents the checkout as owned by root: root without capabilities could not create `storage/logs` in the checkout of the runner user (`cap_add: DAC_OVERRIDE` in `compose.yaml`), and `go build` could not stamp VCS data from a `.git` owned by another user (`-buildvcs=false`). Run 45596210311 passed every job.
-- **No cache.** Each job downloads the Go modules into a new volume, as the fresh project requires. That costs a few minutes per job and keeps every run independent.
+- **Trivy depends on its database download** (`mirror.gcr.io`). If the mirror is down, the job fails with exit code 2 (could not run), not 1 (findings; Trivy's internal exit code 10 is mapped to 1 by `scripts/vuln-check.sh`). With the distroless runtime image (`Dockerfile`), Trivy finds zero OS packages to patch.
 - **Docker Hub rate limits** apply to the base images (`golang`, `postgres`, `node`, `redocly/cli`, `rhysd/actionlint`). A fork with no registry login may be limited.
-- **No release job.** Nothing publishes the image: a registry, its credentials, and a tagging policy are not decided (ADR 0026). `image-check.sh` is what proves the image is releasable.
 - **Several instances and TLS** are not exercised, as before (BENCHMARK.md).
 
 ## Add a gate
@@ -77,4 +79,4 @@ The pipeline blocks new findings and keeps these visible. Dependabot opens the p
 
 ## Pinning
 
-Third-party actions are pinned to a commit SHA with the tag in a comment, container images to a version (`redocly/cli:2.79.0`, `rhysd/actionlint:1.7.7`, `aquasec/trivy:0.58.1`) or a digest (the Node image, the base images of the `Dockerfile`), and `govulncheck` to `v1.1.4`. Dependabot proposes the updates.
+Container base images across `Dockerfile`, `.github/workflows/ci.yml`, `.github/workflows/pages.yml`, `.github/workflows/scheduled-scan.yml`, and `scripts/security-check.sh` are pinned by `@sha256:` digest (`golang:1.26-bookworm`, `golang:1.26-alpine`, `gcr.io/distroless/static-debian12:nonroot`, `postgres:18`, `aquasec/trivy:0.58.1`, `rhysd/actionlint:1.7.7`, `redocly/cli:2.79.0`, `node:22-alpine`). Core GitHub Actions (`actions/checkout`, `actions/upload-artifact`) are pinned by commit SHA and `govulncheck` to `v1.1.4`. Dependabot proposes the updates.

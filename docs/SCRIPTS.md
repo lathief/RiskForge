@@ -219,14 +219,14 @@ The API documentation gate of `SYSTEM_DESIGN.md` 5.6.3: Redocly lint of OpenAPI 
 ./scripts/migration-check.sh                  # project rf-test-migrations
 ./scripts/migration-check.sh rf-test-ci-1234 --keep
 ```
-Proves in a disposable database that every migration can be applied, undone, and applied again. It runs `migrate` (and a second `migrate` that must do nothing), fingerprints the whole schema (schemas, columns, defaults, indexes, constraints, triggers, functions), runs `migrate:rollback --step=1` once per migration (currently 18: each must succeed and each must change the fingerprint), checks that no application table or schema is left, runs `migrate` again and compares the fingerprint, then `migrate:reset` and `migrate` and compares again. Rolling back deletes data, so the database is created here and removed with `down -v` on that project only.
+Proves in a disposable database that every migration can be applied, undone, and applied again. It runs `migrate` (and a second `migrate` that must do nothing), fingerprints the whole schema (schemas, columns, defaults, indexes, constraints, triggers, functions), runs `migrate:rollback --step=1` once per migration (currently 20: each must succeed and each must change the fingerprint), checks that no application table or schema is left, runs `migrate` again and compares the fingerprint, then `migrate:reset` and `migrate` and compares again. Rolling back deletes data, so the database is created here and removed with `down -v` on that project only.
 
 ## image-check.sh
 ```sh
 ./scripts/image-check.sh         # builds the release image and checks it
 ./scripts/image-check.sh --keep  # leave it as riskforge-release-check:local
 ```
-Builds the `Dockerfile` and checks, with a disposable PostgreSQL on a private network, that the image has no `.env`, no `api/` contract, no Swagger UI, and no source; runs as a non-root user; refuses to start with a failure status when the docs are enabled in production, when `APP_KEY` is missing, or when the configuration is incomplete, without printing a secret; runs the migrations with its own binary; answers `/health/ready`; does not serve `/swagger` or `/openapi.yaml`; sets the security headers; requires a token on `/metrics`; logs to stdout and writes no log file; and stops on SIGTERM with exit code 0 and a `stopped` event. Since OPS-03 and OPS-05 it also checks the `HEALTHCHECK` (`main healthcheck`), readiness `503` during a `SHUTDOWN_DRAIN_MS` drain, a TLS connection to the database, a numeric `USER`, and that the `starting` event carries the `VERSION` and `COMMIT` given to the build. A `GOPROXY` in the environment is passed to the build. Nothing is pushed.
+Builds the distroless `Dockerfile` (`gcr.io/distroless/static-debian12:nonroot`, `USER 65532:65532`) and checks, with a disposable PostgreSQL on a private network, that the image has no `/bin/sh`, no `.env`, no `api/` contract, no Swagger UI, and no source (verified via `docker export` and `docker diff`); refuses to start with a failure status when the docs are enabled in production, when `APP_KEY` is missing, when `DB_SSLMODE=disable` in production, or when the configuration is incomplete, without printing a secret; runs the migrations with its own binary; answers `/health/ready`; does not serve `/swagger` or `/openapi.yaml`; sets the security headers; requires a token on `/metrics`; logs structured and framework JSON to stdout and writes no log file; passes `HEALTHCHECK` (`main healthcheck`), readiness `503` during `SHUTDOWN_DRAIN_MS`, TLS DB connection, and `VERSION`/`COMMIT` build stamping; and stops cleanly on SIGTERM with exit code 0. A `GOPROXY` in the environment is passed to the build. Nothing is pushed.
 
 ## vuln-check.sh
 ```sh
@@ -239,8 +239,9 @@ Runs `govulncheck` (pinned `GOVULNCHECK_VERSION`) and compares the reachable fin
 
 ## coverage.sh
 ```sh
-./scripts/coverage.sh                 # project rf-test-coverage
-./scripts/coverage.sh rf-test-rf007   # another disposable project; the name must start with rf-test-
+./scripts/coverage.sh                              # project rf-test-coverage
+./scripts/coverage.sh rf-test-rf007                # another disposable project; the name must start with rf-test-
+./scripts/coverage.sh rf-test-cov --min-coverage 85  # fail if combined coverage is below 85%
 ```
 Measures Go statement coverage and prints two Markdown tables: unit tests only (`./app/...`, no database), and unit plus integration tests (`./...` with the HTTP and database suites). It starts a disposable Compose project with PostgreSQL, migrates it, runs both measurements inside the `api` container with `HASH_BCRYPT_ROUNDS=4`, and removes the project (`down -v` on that project only, also when a step fails). Every test binary writes the whole block list into the profile, so the script merges blocks before summing per package, and it leaves out the generated stubs in `app/facades`. The output is the source of [COVERAGE.md](COVERAGE.md). Package paths are printed relative to the module (`app/...`, not `github.com/lathief/RiskForge/app/...`).
 
