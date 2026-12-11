@@ -141,11 +141,16 @@ done
 ok "the security headers and the request id are set"
 get /metrics | grep -q "401" || fail "/metrics is open"
 ok "/metrics needs a token"
-docker logs "$APP" 2>&1 | grep -q '"event":"starting"' || fail "no structured lifetime event on stdout"
-docker logs "$APP" 2>&1 | grep '"event":"starting"' | grep -q "version=$BUILD_VERSION commit=$BUILD_COMMIT" \
-  || fail "the starting event does not carry the build identity: $(docker logs "$APP" 2>&1 | grep '"event":"starting"' | head -1)"
+# Capture docker logs into a variable and search via here-string instead of piping into `grep -q`:
+# under `set -o pipefail`, `grep -q` exits on the first matching line and closes the pipe while
+# `docker logs` is still streaming later lines, causing SIGPIPE (exit 141) and a false failure.
+logs=$(docker logs "$APP" 2>&1)
+grep -q '"event":"starting"' <<< "$logs" || fail "no structured lifetime event on stdout"
+starting=$(grep -m1 '"event":"starting"' <<< "$logs" || true)
+grep -q "version=$BUILD_VERSION commit=$BUILD_COMMIT" <<< "$starting" \
+  || fail "the starting event does not carry the build identity: $starting"
 ok "the starting event names the version and commit given to the build"
-docker logs "$APP" 2>&1 | grep -q '"requestID"' || fail "no structured activity entry on stdout"
+grep -q '"requestID"' <<< "$logs" || fail "no structured activity entry on stdout"
 files=$(docker exec "$APP" sh -c 'ls /www/storage/logs' 2>/dev/null | grep -v '^goravel-' || true)
 [ -z "$files" ] || fail "the release image wrote log files: $files"
 ok "the structured logs go to stdout and no log file is written"
@@ -170,8 +175,9 @@ echo "== graceful stop =="
 docker stop -t 15 "$APP" >/dev/null
 code=$(docker inspect "$APP" --format '{{.State.ExitCode}}')
 [ "$code" = "0" ] || fail "the API exited with code $code after SIGTERM"
-docker logs "$APP" 2>&1 | grep -q '"event":"stopped"' || fail "no stopped event after SIGTERM"
-docker logs "$APP" 2>&1 | grep -q '"event":"draining"' || fail "no draining event after SIGTERM"
+logs=$(docker logs "$APP" 2>&1)
+grep -q '"event":"stopped"' <<< "$logs" || fail "no stopped event after SIGTERM"
+grep -q '"event":"draining"' <<< "$logs" || fail "no draining event after SIGTERM"
 ok "SIGTERM ends the process with exit code 0, a draining and a stopped event"
 
 echo "== drain before stop (SHUTDOWN_DRAIN_MS) =="
@@ -200,7 +206,8 @@ elapsed=$(( $(date +%s) - start ))
 code=$(docker inspect "$APP" --format '{{.State.ExitCode}}')
 [ "$code" = "0" ] || fail "the API exited with code $code after the drain"
 [ "$elapsed" -ge 5 ] || fail "the API stopped after ${elapsed}s, before the 5 s drain"
-docker logs "$APP" 2>&1 | grep -q '"event":"stopped"' || fail "no stopped event after the drain"
+logs=$(docker logs "$APP" 2>&1)
+grep -q '"event":"stopped"' <<< "$logs" || fail "no stopped event after the drain"
 ok "the process waits the drain (${elapsed}s for 5 s), then stops with exit code 0"
 
 echo
