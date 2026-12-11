@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"context"
 	"errors"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/lathief/RiskForge/app/modules/approval/application"
 	"github.com/lathief/RiskForge/app/modules/approval/domain"
 	policyapp "github.com/lathief/RiskForge/app/modules/policy/application"
+	policydomain "github.com/lathief/RiskForge/app/modules/policy/domain"
 	"github.com/lathief/RiskForge/app/platform/logging"
 	"github.com/lathief/RiskForge/app/platform/metrics"
 )
@@ -28,11 +30,15 @@ const (
 	codeStateConflict           = "APPROVAL_STATE_CONFLICT"
 )
 
+type policyComparer interface {
+	Compare(ctx context.Context, targetID, baseID string) (policyapp.Comparison, error)
+}
+
 // ApprovalRequestController serves submission for approval and the approval state machine
 // (RF-019).
 type ApprovalRequestController struct {
 	service  *application.RequestService
-	policies *policyapp.PolicyService
+	policies policyComparer
 }
 
 func NewApprovalRequestController(service *application.RequestService, policies *policyapp.PolicyService) *ApprovalRequestController {
@@ -126,19 +132,25 @@ type submitResponse struct {
 
 // Submit freezes a draft and opens its approval request (POST /policy-versions/{version_id}/submit).
 func (c *ApprovalRequestController) Submit(ctx http.Context) http.Response {
-	r, err := c.service.Submit(ctx.Context(), actorID(ctx), ctx.Request().Route("version_id"))
+	r, submitted, err := c.service.Submit(ctx.Context(), actorID(ctx), ctx.Request().Route("version_id"))
 	if errors.Is(err, application.ErrNoWorkflow) {
 		return responses.Conflict(ctx, codeWorkflowNotConfigured,
 			"no approval workflow is configured for this product and policy scope; the draft was not submitted")
 	}
+	if errors.Is(err, application.ErrRequestExists) {
+		return c.fail(ctx, "submit", err)
+	}
 	if err != nil {
 		return policyServiceError(ctx, "submit", err)
 	}
-	v, err := c.policies.GetVersion(ctx.Context(), r.PolicyVersionID)
-	if err != nil {
-		return policyServiceError(ctx, "submit", err)
-	}
-	version, err := toVersionResponse(v)
+	version, err := toVersionResponse(policydomain.Version{
+		ID: submitted.VersionID, PackageID: submitted.PackageID, ProductCode: submitted.ProductCode,
+		Scope: submitted.PolicyScope, Number: submitted.Number, Status: policydomain.Status(submitted.Status),
+		Description: submitted.Description, BasedOnID: submitted.BasedOnID,
+		DictionarySchemaVersion: submitted.DictionarySchemaVersion, Checksum: submitted.Checksum,
+		Snapshot: submitted.Snapshot, SubmittedBy: submitted.SubmittedBy, SubmittedAt: submitted.SubmittedAt,
+		CreatedBy: submitted.CreatedBy, CreatedAt: submitted.CreatedAt, UpdatedAt: submitted.UpdatedAt,
+	})
 	if err != nil {
 		logging.Default().Error(ctx.Context(), "approval: snapshot is not valid JSON", err)
 		return responses.Internal(ctx)
@@ -204,7 +216,7 @@ func (c *ApprovalRequestController) Review(ctx http.Context) http.Response {
 	}
 	cmp, err := c.policies.Compare(ctx.Context(), r.PolicyVersionID, "")
 	if err != nil {
-		return c.fail(ctx, "review", err)
+		return policyServiceError(ctx, "review", err)
 	}
 	return ctx.Response().Json(http.StatusOK, reviewResponse{ApprovalRequest: toApprovalRequest(r), Comparison: toComparison(cmp)})
 }

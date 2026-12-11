@@ -23,8 +23,8 @@ services:
       JWT_SECRET: ${JWT_SECRET:?Run ./scripts/init-dev-env.sh first}
       DEMO_USER_PASSWORD: ${DEMO_USER_PASSWORD:-}
       # Passed through so scripts/benchmark.sh and scripts/stress.sh can set them, and so an operator
-      # can set the proxy and load-shedding values; the defaults are the application defaults, so a
-      # normal `up` is unchanged.
+      # can set the proxy, DB, log, and load-shedding values (LOG_HTTP_BODIES and DOCS_ENABLED
+      # default to true here for development; the application defaults are false).
       RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
       LOG_FILES: ${LOG_FILES:-true}
       LOG_HTTP_BODIES: ${LOG_HTTP_BODIES:-true}
@@ -61,6 +61,12 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "test -x /tmp/riskforge && /tmp/riskforge healthcheck"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 120s
     networks:
       - backend
     security_opt:

@@ -773,6 +773,8 @@ paths:
           description: |
             `POLICY_VERSION_FROZEN`: the version is not a DRAFT (also a second or concurrent submit).
             `APPROVAL_WORKFLOW_NOT_CONFIGURED`: the product and policy scope have no approval workflow.
+            `APPROVAL_STATE_CONFLICT`: an approval request already exists for the version although it is a DRAFT
+            (the database refused the second request); logged as an integrity alert, nothing was recorded.
           headers:
             X-Request-ID: { $ref: "#/components/headers/XRequestID" }
           content:
@@ -787,6 +789,10 @@ paths:
                   value:
                     error: { code: APPROVAL_WORKFLOW_NOT_CONFIGURED, message: "no approval workflow is configured for this product and policy scope; the draft was not submitted" }
                     request_id: 1e0d9c8b7a6f5e4d3c2b1a0f9e8d7c6b
+                stateConflict:
+                  value:
+                    error: { code: APPROVAL_STATE_CONFLICT, message: "the state of the request or of the policy version changed; reload and check it" }
+                    request_id: 2f1e0d9c8b7a6f5e4d3c2b1a0f9e8d7c
         "422": { $ref: "#/components/responses/PolicyInvalid" }
         "500": { $ref: "#/components/responses/InternalError" }
   /api/v1/policy-versions/{version_id}/rac-rules:
@@ -1822,7 +1828,18 @@ paths:
               schema: { $ref: "#/components/schemas/ApprovalReview" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/ApprovalRequestNotFound" }
+        "404":
+          description: |
+            `APPROVAL_REQUEST_NOT_FOUND` (no approval request has this id), or
+            `POLICY_VERSION_NOT_FOUND` / `POLICY_NOT_FOUND` if the referenced policy version cannot be resolved.
+          headers:
+            X-Request-ID: { $ref: "#/components/headers/XRequestID" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+              example:
+                error: { code: APPROVAL_REQUEST_NOT_FOUND, message: approval request not found }
+                request_id: 9b8a7f6e5d4c3b2a1f0e9d8c7b6a5f4e
         "408": { $ref: "#/components/responses/RequestTimeout" }
         "429": { $ref: "#/components/responses/RateLimited" }
         "500": { $ref: "#/components/responses/InternalError" }

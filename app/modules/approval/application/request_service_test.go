@@ -251,8 +251,11 @@ var (
 
 func TestSubmitFreezesAndOpensARequestPinnedToTheCurrentWorkflowVersion(t *testing.T) {
 	f := newRequestFixture(t, true)
-	r, err := f.svc.Submit(context.Background(), "maker", draftID)
+	r, submitted, err := f.svc.Submit(context.Background(), "maker", draftID)
 	require.NoError(t, err)
+	assert.Equal(t, draftID, submitted.VersionID)
+	assert.Equal(t, "PENDING_APPROVAL", submitted.Status)
+	assert.Equal(t, "c0ffee", submitted.Checksum)
 	assert.Equal(t, domain.RequestPending, r.Status)
 	assert.Equal(t, 1, r.CurrentStep)
 	assert.Equal(t, "maker", r.SubmittedBy)
@@ -265,7 +268,7 @@ func TestSubmitFreezesAndOpensARequestPinnedToTheCurrentWorkflowVersion(t *testi
 
 func TestSubmitWithoutAWorkflowLeavesTheDraftAlone(t *testing.T) {
 	f := newRequestFixture(t, false)
-	_, err := f.svc.Submit(context.Background(), "maker", draftID)
+	_, _, err := f.svc.Submit(context.Background(), "maker", draftID)
 	assert.ErrorIs(t, err, ErrNoWorkflow)
 	assert.Equal(t, "DRAFT", f.pol.versions[draftID].Status)
 	assert.Empty(t, f.req.rows)
@@ -273,18 +276,18 @@ func TestSubmitWithoutAWorkflowLeavesTheDraftAlone(t *testing.T) {
 
 func TestSubmitPassesPolicyErrorsOnAndRollsBack(t *testing.T) {
 	f := newRequestFixture(t, true)
-	_, err := f.svc.Submit(context.Background(), "maker", "99999999-9999-4999-8999-999999999999")
+	_, _, err := f.svc.Submit(context.Background(), "maker", "99999999-9999-4999-8999-999999999999")
 	assert.ErrorIs(t, err, errVersionMissing)
 
 	invalid := errors.New("the draft cannot be submitted")
 	f.pol.failNext = invalid
-	_, err = f.svc.Submit(context.Background(), "maker", draftID)
+	_, _, err = f.svc.Submit(context.Background(), "maker", draftID)
 	assert.ErrorIs(t, err, invalid)
 	assert.Empty(t, f.req.rows)
 
-	_, err = f.svc.Submit(context.Background(), "maker", draftID)
+	_, _, err = f.svc.Submit(context.Background(), "maker", draftID)
 	require.NoError(t, err)
-	_, err = f.svc.Submit(context.Background(), "maker", draftID)
+	_, _, err = f.svc.Submit(context.Background(), "maker", draftID)
 	assert.ErrorIs(t, err, errFrozen, "a second submit is refused by the policy module")
 	assert.Len(t, f.req.rows, 1)
 }
@@ -292,7 +295,7 @@ func TestSubmitPassesPolicyErrorsOnAndRollsBack(t *testing.T) {
 func TestTwoTiersApproveTheVersion(t *testing.T) {
 	f := newRequestFixture(t, true)
 	ctx := context.Background()
-	r, err := f.svc.Submit(ctx, "maker", draftID)
+	r, _, err := f.svc.Submit(ctx, "maker", draftID)
 	require.NoError(t, err)
 
 	r, err = f.svc.Act(ctx, riskLead, r.ID, domain.ActionInput{Action: "APPROVE", Step: 1})
@@ -328,7 +331,7 @@ func TestAFailedPublishRecordsNothingAndKeepsTheRequestOpen(t *testing.T) {
 	} {
 		f := newRequestFixture(t, true)
 		ctx := context.Background()
-		r, err := f.svc.Submit(ctx, "maker", draftID)
+		r, _, err := f.svc.Submit(ctx, "maker", draftID)
 		require.NoError(t, err)
 		_, err = f.svc.Act(ctx, riskLead, r.ID, domain.ActionInput{Action: "APPROVE"})
 		require.NoError(t, err)
@@ -348,7 +351,7 @@ func TestAFailedPublishRecordsNothingAndKeepsTheRequestOpen(t *testing.T) {
 func TestARejectionClosesTheRequestAndTheVersion(t *testing.T) {
 	f := newRequestFixture(t, true)
 	ctx := context.Background()
-	r, err := f.svc.Submit(ctx, "maker", draftID)
+	r, _, err := f.svc.Submit(ctx, "maker", draftID)
 	require.NoError(t, err)
 	r, err = f.svc.Act(ctx, riskLead, r.ID, domain.ActionInput{Action: "REJECT", Comment: "scorecard too generous"})
 	require.NoError(t, err)
@@ -363,7 +366,7 @@ func TestARejectionClosesTheRequestAndTheVersion(t *testing.T) {
 func TestActRefusalsWriteNothing(t *testing.T) {
 	f := newRequestFixture(t, true)
 	ctx := context.Background()
-	r, err := f.svc.Submit(ctx, "maker", draftID)
+	r, _, err := f.svc.Submit(ctx, "maker", draftID)
 	require.NoError(t, err)
 	maker := domain.Actor{ID: "maker", Roles: []string{"RISK_APPROVER"}, Scopes: []string{"RISK_LEAD"}}
 
@@ -396,7 +399,7 @@ func TestActRefusalsWriteNothing(t *testing.T) {
 func TestAFailedConclusionRollsBackTheLastAction(t *testing.T) {
 	f := newRequestFixture(t, true)
 	ctx := context.Background()
-	r, err := f.svc.Submit(ctx, "maker", draftID)
+	r, _, err := f.svc.Submit(ctx, "maker", draftID)
 	require.NoError(t, err)
 	_, err = f.svc.Act(ctx, riskLead, r.ID, domain.ActionInput{Action: "APPROVE"})
 	require.NoError(t, err)
@@ -412,7 +415,7 @@ func TestAFailedConclusionRollsBackTheLastAction(t *testing.T) {
 func TestAWorkflowChangeDoesNotAffectARunningRequest(t *testing.T) {
 	f := newRequestFixture(t, true)
 	ctx := context.Background()
-	r, err := f.svc.Submit(ctx, "maker", draftID)
+	r, _, err := f.svc.Submit(ctx, "maker", draftID)
 	require.NoError(t, err)
 	def, _, err := f.workflow.Get(ctx, f.req.workflows.defs[0].ID)
 	require.NoError(t, err)
@@ -429,7 +432,7 @@ func TestAWorkflowChangeDoesNotAffectARunningRequest(t *testing.T) {
 func TestListAndGet(t *testing.T) {
 	f := newRequestFixture(t, true)
 	ctx := context.Background()
-	r, err := f.svc.Submit(ctx, "maker", draftID)
+	r, _, err := f.svc.Submit(ctx, "maker", draftID)
 	require.NoError(t, err)
 	page, err := f.svc.List(ctx, RequestFilter{Status: "PENDING", PerPage: 500})
 	require.NoError(t, err)
@@ -445,7 +448,7 @@ func TestListAndGet(t *testing.T) {
 func TestSubmitAndEveryActionWriteAuditEvents(t *testing.T) {
 	f := newRequestFixture(t, true)
 	ctx := context.Background()
-	r, err := f.svc.Submit(ctx, "maker", draftID)
+	r, _, err := f.svc.Submit(ctx, "maker", draftID)
 	require.NoError(t, err)
 	require.Equal(t, []string{EventRequestOpened}, f.audit.actions())
 	opened := f.audit.events[0]
@@ -472,7 +475,7 @@ func TestSubmitAndEveryActionWriteAuditEvents(t *testing.T) {
 func TestARejectionIsAuditedAsAnActionAndAClosure(t *testing.T) {
 	f := newRequestFixture(t, true)
 	ctx := context.Background()
-	r, err := f.svc.Submit(ctx, "maker", draftID)
+	r, _, err := f.svc.Submit(ctx, "maker", draftID)
 	require.NoError(t, err)
 	_, err = f.svc.Act(ctx, riskLead, r.ID, domain.ActionInput{Action: "REJECT", Comment: "no"})
 	require.NoError(t, err)
@@ -485,7 +488,7 @@ func TestARejectionIsAuditedAsAnActionAndAClosure(t *testing.T) {
 func TestAnAuditFailureOnSubmitRollsTheSubmitBack(t *testing.T) {
 	f := newRequestFixture(t, true)
 	f.audit.failErr = errors.New("audit write failed")
-	_, err := f.svc.Submit(context.Background(), "maker", draftID)
+	_, _, err := f.svc.Submit(context.Background(), "maker", draftID)
 	require.Error(t, err)
 	assert.Empty(t, f.req.rows, "no request without its audit event")
 	assert.Equal(t, "DRAFT", f.pol.versions[draftID].Status)
@@ -494,7 +497,7 @@ func TestAnAuditFailureOnSubmitRollsTheSubmitBack(t *testing.T) {
 func TestARefusedActionLeavesNoAuditEvent(t *testing.T) {
 	f := newRequestFixture(t, true)
 	ctx := context.Background()
-	r, err := f.svc.Submit(ctx, "maker", draftID)
+	r, _, err := f.svc.Submit(ctx, "maker", draftID)
 	require.NoError(t, err)
 	_, err = f.svc.Act(ctx, headOfRisk, r.ID, domain.ActionInput{Action: "APPROVE"})
 	require.Error(t, err)

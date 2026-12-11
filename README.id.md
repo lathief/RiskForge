@@ -1,14 +1,59 @@
 # RiskForge
 
 [![CI](https://github.com/lathief/RiskForge/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lathief/RiskForge/actions/workflows/ci.yml)
+[![API Docs](https://github.com/lathief/RiskForge/actions/workflows/pages.yml/badge.svg?branch=main)](https://lathief.github.io/RiskForge/)
+![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)
+![Coverage](https://img.shields.io/badge/Coverage-90.1%25-brightgreen)
+![License](https://img.shields.io/badge/License-MIT-blue)
 
-English: [README.md](README.md).
+English: [README.md](README.md) · Referensi API Interaktif: [Redoc (GitHub Pages)](https://lathief.github.io/RiskForge/).
+
+| Cakupan Tes | Tes Otomatis | Latensi Mesin | Uji Stres Overload | Kontrak HTTP | Arsitektur |
+|---|---|---|---|---|---|
+| **90.1%** gabungan ([COVERAGE.md](docs/COVERAGE.md)) | **924+ tes `-race`** ([TESTING.md](docs/TESTING.md)) | **25–60 µs** murni / ~25 ms E2E ([BENCHMARK.md](docs/BENCHMARK.md)) | **0 × `500`** pada 512 worker ([STRESS.md](docs/STRESS.md)) | **46 operasi OpenAPI 3.1** ([openapi.yaml](api/openapi/openapi.yaml)) | **30 ADR** ([docs/adr/](docs/adr/)) |
 
 **Backend platform keputusan kredit dalam Go.** Tim risiko membuat versi, menguji, dan menyetujui kebijakan kredit (Risk Acceptance Criteria, scorecard, decision matrix). Sistem Loan Application meminta keputusan `APPROVE` / `REFER` / `REJECT` yang dapat diaudit dari API ini.
 
 Dibangun sebagai **modular monolith** di atas Goravel v1.18 dengan driver HTTP Fiber resmi dan PostgreSQL 18. Proyek dikerjakan per tiket, dan setiap perubahan disertai tes, ADR, dan bukti verifikasi. Semua data sintetis.
 
-> **Status:** Milestone 1 sampai 5, hardening operasional OPS-01 sampai OPS-06, dan perbaikan pasca-tinjauan (REV-01) sudah di-merge ke `main` (terakhir PR #21). Temuan yang belum dikerjakan, lengkap dengan tingkat keparahan dan pekerjaan yang menutupnya, ada di [BACKLOG.md](docs/BACKLOG.md). Lihat [Roadmap](#roadmap).
+> **Status:** Milestone 1 sampai 5, hardening operasional OPS-01 sampai OPS-06, perbaikan pasca-tinjauan (REV-01), serta quick wins & polesan portofolio Fase 1 selesai (terakhir di `main`: PR #22; lihat [CHANGELOG.md](CHANGELOG.md)). Temuan yang belum dikerjakan, lengkap dengan tingkat keparahan dan pekerjaan yang menutupnya, ada di [BACKLOG.md](docs/BACKLOG.md). Lihat [Roadmap](#roadmap).
+
+## Arsitektur & siklus hidup
+
+```mermaid
+flowchart LR
+    subgraph Authoring["1. Perancangan"]
+        A[Katalog + Dictionary] --> B[Draft Kebijakan<br/>RAC · Scorecard · Matrix · Tes]
+        B --> C[Validasi + Simulasi]
+    end
+    subgraph Governance["2. Tata Kelola"]
+        C -->|Bekukan SHA-256| D[Approval Bertingkat<br/>Maker-Checker + Diff]
+        D -->|Publikasi Atomik| E[Binding Kebijakan Aktif]
+    end
+    subgraph Execution["3. Keputusan & Audit"]
+        E --> F[POST /decisions/evaluate<br/>Idempoten · Cache Terkompilasi]
+        F --> G[Run + Trace Immutable<br/>Audit Log · /metrics]
+    end
+```
+
+```mermaid
+flowchart TD
+    Clients[Sistem Loan Application / Tim Risiko] -->|"REST + Bearer JWT"| HTTP[Lapisan HTTP Goravel + Fiber]
+    subgraph Monolith["RiskForge Modular Monolith (1 proses Go)"]
+        HTTP --> ID[identity]
+        HTTP --> CAT[catalog]
+        HTTP --> DICT[dictionary]
+        HTTP --> POL[policy]
+        HTTP --> ENG[decision + ruleengine + simulation]
+        HTTP --> APP[approval]
+        APP --> AUD[audit]
+        PLAT[platform: tx · logging · metrics · ratelimit · drain]
+    end
+    ID & CAT & DICT & POL & ENG & APP & AUD --> PLAT
+    PLAT --> PG[(PostgreSQL 18<br/>1 skema per modul)]
+```
+
+Graf modul lengkap, urutan middleware, dan batas transaksi ada di [ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Keputusan teknis yang layak dibaca
 
@@ -48,11 +93,11 @@ Ditulis di sini supaya tidak perlu ditemukan sendiri. Masing-masing adalah satu 
 Prasyarat: Docker Engine dengan Compose v2, dan Bash (Git Bash di Windows).
 
 ```sh
-./scripts/init-dev-env.sh                                   # secret lokal acak di .env.dev
-docker compose -p rf-dev --env-file .env.dev up -d          # API di 127.0.0.1:3000 + PostgreSQL
+./scripts/init-dev-env.sh                                            # secret lokal acak di .env.dev
+docker compose -p rf-dev --env-file .env.dev up -d --wait            # API di 127.0.0.1:3000 + PostgreSQL (menunggu sampai sehat)
 docker compose -p rf-dev --env-file .env.dev exec -T api ./artisan migrate
 docker compose -p rf-dev --env-file .env.dev exec -T api ./artisan db:seed
-curl http://127.0.0.1:3000/health/ready                       # start pertama mengompilasi aplikasi: ulangi satu atau dua menit bila ditolak
+curl http://127.0.0.1:3000/health/ready                              # {"status":"ok"}
 ```
 
 Lalu buka <http://127.0.0.1:3000/swagger>, atau ikuti [GETTING_STARTED.md](docs/GETTING_STARTED.md) untuk request terautentikasi pertama.
@@ -65,7 +110,25 @@ Satu perintah membuat stack baru, menjalankan satu cerita dengan pemohon sinteti
 ./scripts/demo.sh --project rf-live-demo
 ```
 
-Output nyata, daftar pemohon, dan hal yang perlu diperhatikan ada di [DEMO.md](docs/DEMO.md).
+Cuplikan output dari eksekusi nyata (output 12 langkah lengkap ada di [DEMO.md](docs/DEMO.md)):
+
+```text
+-> POST /decisions/evaluate (approve-example.json)
+   final_decision: APPROVE | risk_grade: A | total_score: 685.00
+-> POST /decisions/evaluate (invalid-null-income.json)
+   HTTP 422 INPUT_VALIDATION_ERROR (tidak pernah disamarkan sebagai REJECT bisnis)
+-> POST /decisions/evaluate (Idempotency-Key yang sama)
+   Idempotent-Replayed: true (decision_id identik, tanpa evaluasi ulang)
+-> POST /policies/{policy}/clone -> PUT rac-rules (usia minimum 21 -> 30)
+-> POST /policy-versions/{draft}/simulate
+   final_decision: REJECT | stored: false (produksi tetap APPROVE)
+-> POST /policy-versions/{draft}/submit -> approval 2 tahap (RISK_LEAD -> HEAD_OF_RISK)
+   status: APPROVED -> publikasi atomik v2 ACTIVE, v1 ARCHIVED
+-> POST /decisions/evaluate (pemohon sama, key baru)
+   final_decision: REJECT | reason_codes: ["AGE_BELOW_MINIMUM"]
+-> GET /audit/events?aggregate_type=APPROVAL_REQUEST
+   OPENED -> ACTION(RISK_LEAD) -> ACTION(HEAD_OF_RISK) -> PUBLISHED -> CLOSED
+```
 
 ## Pengujian
 
@@ -84,7 +147,7 @@ Go 1.26 · Goravel v1.18 · Fiber (lewat `goravel/fiber`) · PostgreSQL 18 · JW
 
 ## API
 
-46 operasi. Kontraknya, lengkap dengan setiap parameter, status, dan izin yang dibutuhkan, ada di [api/openapi/openapi.yaml](api/openapi/openapi.yaml); contoh request dan respons nyata di [API_EXAMPLES.md](docs/API_EXAMPLES.md); koleksi Postman hasil generate di [api/postman/](api/postman/).
+46 operasi. Jelajahi [Referensi API Redoc interaktif](https://lathief.github.io/RiskForge/) (diterbitkan otomatis oleh `.github/workflows/pages.yml`), periksa kontrak tunggal di [api/openapi/openapi.yaml](api/openapi/openapi.yaml), salin contoh `curl` nyata di [API_EXAMPLES.md](docs/API_EXAMPLES.md), atau impor koleksi Postman hasil generate di [api/postman/](api/postman/).
 
 | Area | Path | Siapa |
 |---|---|---|
@@ -113,7 +176,7 @@ Seluruh dokumentasi ditulis dalam bahasa Inggris. Desain, ADR, dan panduan penge
 | [TESTING.md](docs/TESTING.md), [COVERAGE.md](docs/COVERAGE.md) | Cara tes disusun, apa yang dibuktikan tiap suite, dan cakupan statement. |
 | [CI.md](docs/CI.md), [SCRIPTS.md](docs/SCRIPTS.md) | Pipeline, gerbang yang sama di mesin sendiri, dan setiap skrip. |
 | [STRESS.md](docs/STRESS.md), [SECURITY_TESTING.md](docs/SECURITY_TESTING.md), [BENCHMARK.md](docs/BENCHMARK.md) | Overload dan pemulihan, di mana tiap sifat keamanan diuji, dan baseline performa. |
-| [BACKLOG.md](docs/BACKLOG.md), [VERIFICATION.md](docs/VERIFICATION.md) | Temuan yang belum dikerjakan, dan bukti yang dicatat untuk setiap tiket. |
+| [BACKLOG.md](docs/BACKLOG.md), [VERIFICATION.md](docs/VERIFICATION.md), [CHANGELOG.md](CHANGELOG.md) | Temuan yang belum dikerjakan, bukti verifikasi tiap tiket, dan catatan perubahan rilis/fase. |
 | [docs/README.md](docs/README.md) | Indeks dokumentasi dan isi setiap folder. |
 | [docs/adr/](docs/adr/), [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md) | Architecture Decision Record dan spesifikasi desain lengkap. |
 | [DEVELOPMENT.md](docs/DEVELOPMENT.md) | Perintah dan konvensi persis untuk pengembang dan AI coding assistant. |

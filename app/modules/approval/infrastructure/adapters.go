@@ -52,8 +52,11 @@ func NewPolicyVersions(service *policyapp.PolicyService) *PolicyVersions {
 
 func toSubmitted(v policydomain.Version) application.SubmittedPolicy {
 	return application.SubmittedPolicy{
-		VersionID: v.ID, ProductCode: v.ProductCode, PolicyScope: v.Scope, Number: v.Number,
-		Status: string(v.Status), Checksum: v.Checksum, SubmittedBy: v.SubmittedBy,
+		VersionID: v.ID, PackageID: v.PackageID, ProductCode: v.ProductCode, PolicyScope: v.Scope,
+		Number: v.Number, Status: string(v.Status), Description: v.Description, BasedOnID: v.BasedOnID,
+		DictionarySchemaVersion: v.DictionarySchemaVersion, Checksum: v.Checksum, Snapshot: v.Snapshot,
+		SubmittedBy: v.SubmittedBy, SubmittedAt: v.SubmittedAt, CreatedBy: v.CreatedBy,
+		CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt,
 	}
 }
 

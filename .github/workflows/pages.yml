@@ -1,0 +1,61 @@
+# Static OpenAPI documentation published to GitHub Pages via Redocly CLI.
+#
+# Builds a self-contained Redoc HTML page from api/openapi/openapi.yaml and publishes it
+# together with the raw OpenAPI 3.1 contract so recruiters and reviewers can browse all
+# 46 endpoints without starting Docker.
+name: API Docs (GitHub Pages)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "api/openapi/openapi.yaml"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build static Redoc bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+      - name: Render Redoc HTML from OpenAPI 3.1 contract
+        run: |
+          mkdir -p _site
+          docker run --rm \
+            -v "$PWD/api/openapi:/spec:ro" \
+            -v "$PWD/_site:/out" \
+            redocly/cli:2.79.0 \
+            build-docs /spec/openapi.yaml --output /out/index.html --title "RiskForge API Reference"
+          cp api/openapi/openapi.yaml _site/openapi.yaml
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
