@@ -40,7 +40,8 @@ type fakeRepo struct {
 	testCases       map[string]domain.TestCases
 	testCaseWrites  int
 	// active holds the version each "PRODUCT|SCOPE" is bound to (RF-014).
-	active map[string]domain.Version
+	active   map[string]domain.Version
+	products fakeProducts
 }
 
 func newFakeRepo() *fakeRepo {
@@ -315,6 +316,7 @@ func newFixture() *fixture {
 		"KTA_DEMO": {ID: prodID, Code: "KTA_DEMO", Active: true},
 		"OLD_PROD": {ID: "33333333-3333-4333-8333-333333333333", Code: "OLD_PROD", Active: false},
 	}
+	repo.products = products
 	return &fixture{svc: NewPolicyService(repo, products, dict, tx), repo: repo, tx: tx, dict: dict, products: products}
 }
 

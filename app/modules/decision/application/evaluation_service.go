@@ -46,14 +46,16 @@ type Result struct {
 	Replayed bool
 }
 
-// Evaluate registers the idempotency key, evaluates once, and stores the decision, all in one
-// transaction (SYSTEM_DESIGN.md 13.5):
+// Evaluate registers the idempotency key, evaluates once, and stores the decision
+// (SYSTEM_DESIGN.md 13.5):
 //
-//   - New key: resolve the active policy once, evaluate, store the run and its traces, commit,
-//     and only then return.
-//   - Same key and same request: return the stored decision without evaluating. A duplicate
-//     that arrives while the first request is still running waits for it (bounded by the
-//     request timeout) and then returns its decision; there is never a second run.
+//   - Fast-path replay: look up an already committed key outside any transaction so replays
+//     neither open a transaction nor resolve the policy.
+//   - New key: resolve (and on cache miss, compile) the active policy outside any transaction
+//     so cold-cache bursts never hold DB connections or idempotency row locks, then open one
+//     transaction to claim the key, evaluate in memory, store the run and traces, and commit.
+//   - Concurrent duplicate: waits on Claim inside the transaction (bounded by lock_timeout)
+//     and then returns the committed decision; there is never a second run.
 //   - Same key and a different request: ErrIdempotencyConflict.
 //
 // Anything that is not a stored decision (invalid input, unknown product, no active policy, a
@@ -69,6 +71,34 @@ func (s *EvaluationService) Evaluate(ctx context.Context, clientID, key string, 
 	if err != nil {
 		return Result{}, err
 	}
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+
+	// Fast-path replay lookup before resolving the policy or opening a transaction.
+	if existing, stored, found, err := s.repo.FindByKey(ctx, clientID, key); err != nil {
+		return Result{}, err
+	} else if found {
+		if existing.RequestHash != hash {
+			return Result{}, ErrIdempotencyConflict
+		}
+		if stored == nil {
+			// A request row is only ever committed together with its run, so this is a broken
+			// invariant (a server fault), not "decision not found" for the caller (a 404).
+			return Result{}, fmt.Errorf("idempotency request %s exists without a stored decision", existing.RequestID)
+		}
+		return Result{Decision: stored.Decision, Replayed: true}, nil
+	}
+
+	// Resolve (and compile on cache miss) outside the transaction so DB connections and
+	// idempotency row locks are never held across snapshot I/O or rule compilation.
+	policy, err := s.resolver.ResolveActive(ctx, req.ProductCode, DefaultScope)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
 
 	var out Result
 	err = s.tx.WithinTransaction(ctx, func(ctx context.Context) error {
@@ -82,8 +112,6 @@ func (s *EvaluationService) Evaluate(ctx context.Context, clientID, key string, 
 			}
 			stored, err := s.repo.FindByRequest(ctx, claim.RequestID)
 			if errors.Is(err, ErrDecisionNotFound) {
-				// A request row is only ever committed together with its run, so this is a broken
-				// invariant (a server fault), not "decision not found" for the caller (a 404).
 				return fmt.Errorf("idempotency request %s exists without a stored decision", claim.RequestID)
 			}
 			if err != nil {
@@ -93,10 +121,6 @@ func (s *EvaluationService) Evaluate(ctx context.Context, clientID, key string, 
 			return nil
 		}
 
-		policy, err := s.resolver.ResolveActive(ctx, req.ProductCode, DefaultScope)
-		if err != nil {
-			return err
-		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}

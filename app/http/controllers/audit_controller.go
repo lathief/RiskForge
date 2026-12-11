@@ -95,11 +95,14 @@ func (c *AuditController) Events(ctx http.Context) http.Response {
 	q := ctx.Request()
 	filter := auditapp.EventFilter{
 		Action: q.Query("action"), AggregateType: q.Query("aggregate_type"), AggregateID: q.Query("aggregate_id"),
-		ActorID: q.Query("actor_id"), Order: q.Query("order"),
+		ActorID: q.Query("actor_id"), Order: q.Query("order"), Cursor: q.Query("cursor"),
 	}
 	filter.From = queryTime(ctx, "from", &details)
 	filter.To = queryTime(ctx, "to", &details)
 	filter.Page, filter.PerPage = pageQuery(ctx, auditapp.MaxPage, auditapp.MaxPerPage, auditapp.DefaultPerPage, &details)
+	if filter.Cursor != "" && q.Query("page") != "" {
+		details = addDetail(details, "cursor", "cannot_combine_with_page")
+	}
 	// Report every problem at once: the unreadable parameters found above and the invalid
 	// values found by the service's own check.
 	var invalid *auditapp.FilterError
@@ -120,9 +123,19 @@ func (c *AuditController) Events(ctx http.Context) http.Response {
 	for _, e := range page.Items {
 		data = append(data, toAuditEvent(e))
 	}
+	meta := http.Json{"per_page": page.PerPage}
+	if page.CursorMode {
+		meta["next_cursor"] = nonEmpty(page.NextCursor)
+	} else {
+		meta["page"] = page.Page
+		meta["total"] = page.Total
+		if page.NextCursor != "" {
+			meta["next_cursor"] = page.NextCursor
+		}
+	}
 	return ctx.Response().Json(http.StatusOK, http.Json{
 		"data": data,
-		"meta": http.Json{"page": page.Page, "per_page": page.PerPage, "total": page.Total},
+		"meta": meta,
 	})
 }
 
@@ -162,10 +175,14 @@ func (c *AuditController) Decisions(ctx http.Context) http.Response {
 	filter := decisionapp.HistoryFilter{
 		ApplicationID: q.Query("application_id"), ProductCode: q.Query("product_code"),
 		FinalDecision: q.Query("final_decision"), PolicyVersionID: q.Query("policy_version_id"),
+		Cursor: q.Query("cursor"),
 	}
 	filter.From = queryTime(ctx, "from", &details)
 	filter.To = queryTime(ctx, "to", &details)
 	filter.Page, filter.PerPage = pageQuery(ctx, decisionapp.MaxPage, decisionapp.MaxPerPage, decisionapp.DefaultPerPage, &details)
+	if filter.Cursor != "" && q.Query("page") != "" {
+		details = addDetail(details, "cursor", "cannot_combine_with_page")
+	}
 	var invalid *decisionapp.InputError
 	if errors.As(filter.Validate(), &invalid) {
 		for _, i := range invalid.Issues {
@@ -184,8 +201,18 @@ func (c *AuditController) Decisions(ctx http.Context) http.Response {
 	for _, d := range page.Items {
 		data = append(data, toAuditDecision(d))
 	}
+	meta := http.Json{"per_page": page.PerPage}
+	if page.CursorMode {
+		meta["next_cursor"] = nonEmpty(page.NextCursor)
+	} else {
+		meta["page"] = page.Page
+		meta["total"] = page.Total
+		if page.NextCursor != "" {
+			meta["next_cursor"] = page.NextCursor
+		}
+	}
 	return ctx.Response().Json(http.StatusOK, http.Json{
 		"data": data,
-		"meta": http.Json{"page": page.Page, "per_page": page.PerPage, "total": page.Total},
+		"meta": meta,
 	})
 }

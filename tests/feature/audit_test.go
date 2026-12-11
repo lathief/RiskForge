@@ -123,9 +123,25 @@ func (s *PolicyTestSuite) TestEventSearchFiltersAndPages() {
 
 	first := s.searchAudit("demo_auditor", auditEventsPath, url.Values{"aggregate_id": {id}, "order": {"asc"}, "per_page": {"2"}, "page": {"1"}})
 	second := s.searchAudit("demo_auditor", auditEventsPath, url.Values{"aggregate_id": {id}, "order": {"asc"}, "per_page": {"2"}, "page": {"2"}})
-	s.Equal(map[string]any{"page": float64(1), "per_page": float64(2), "total": float64(4)}, first["meta"])
+	firstMeta := first["meta"].(map[string]any)
+	s.Equal(float64(1), firstMeta["page"])
+	s.Equal(float64(2), firstMeta["per_page"])
+	s.Equal(float64(4), firstMeta["total"])
+	s.NotEmpty(firstMeta["next_cursor"])
 	s.Equal([]string{"APPROVAL_REQUEST_OPENED", "APPROVAL_ACTION_RECORDED"}, actionsOf(dataOf(first)))
 	s.Equal([]string{"APPROVAL_ACTION_RECORDED", "APPROVAL_REQUEST_CLOSED"}, actionsOf(dataOf(second)))
+
+	// Keyset cursor traversal walks the same four events without COUNT(*) or OFFSET.
+	c1 := s.searchAudit("demo_auditor", auditEventsPath, url.Values{"aggregate_id": {id}, "order": {"asc"}, "per_page": {"2"}, "cursor": {"start"}})
+	c1Meta := c1["meta"].(map[string]any)
+	s.Equal(float64(2), c1Meta["per_page"])
+	s.NotContains(c1Meta, "total")
+	nextCursor, ok := c1Meta["next_cursor"].(string)
+	s.Require().True(ok)
+	c2 := s.searchAudit("demo_auditor", auditEventsPath, url.Values{"aggregate_id": {id}, "order": {"asc"}, "per_page": {"2"}, "cursor": {nextCursor}})
+	s.Nil(c2["meta"].(map[string]any)["next_cursor"])
+	s.Equal([]string{"APPROVAL_REQUEST_OPENED", "APPROVAL_ACTION_RECORDED"}, actionsOf(dataOf(c1)))
+	s.Equal([]string{"APPROVAL_ACTION_RECORDED", "APPROVAL_REQUEST_CLOSED"}, actionsOf(dataOf(c2)))
 }
 
 func (s *PolicyTestSuite) TestEventSearchRejectsInvalidParameters() {
@@ -225,12 +241,28 @@ func (s *PolicyTestSuite) TestDecisionHistoryPagesNewestFirst() {
 		return s.searchAudit("demo_auditor", auditDecisionsPath, url.Values{"per_page": {"2"}, "page": {n}})
 	}
 	one, two := page("1"), page("2")
-	s.Equal(map[string]any{"page": float64(1), "per_page": float64(2), "total": float64(3)}, one["meta"])
+	oneMeta := one["meta"].(map[string]any)
+	s.Equal(float64(1), oneMeta["page"])
+	s.Equal(float64(2), oneMeta["per_page"])
+	s.Equal(float64(3), oneMeta["total"])
+	s.NotEmpty(oneMeta["next_cursor"])
 	var applications []string
 	for _, d := range append(dataOf(one), dataOf(two)...) {
 		applications = append(applications, d["application_id"].(string))
 	}
 	s.Equal([]string{"LOAN-APP-C", "LOAN-APP-B", "LOAN-APP-A"}, applications)
+
+	// Keyset cursor traversal returns the exact same newest-first sequence without OFFSET.
+	c1 := s.searchAudit("demo_auditor", auditDecisionsPath, url.Values{"per_page": {"2"}, "cursor": {"start"}})
+	nextCursor, ok := c1["meta"].(map[string]any)["next_cursor"].(string)
+	s.Require().True(ok)
+	c2 := s.searchAudit("demo_auditor", auditDecisionsPath, url.Values{"per_page": {"2"}, "cursor": {nextCursor}})
+	s.Nil(c2["meta"].(map[string]any)["next_cursor"])
+	var cursorApps []string
+	for _, d := range append(dataOf(c1), dataOf(c2)...) {
+		cursorApps = append(cursorApps, d["application_id"].(string))
+	}
+	s.Equal([]string{"LOAN-APP-C", "LOAN-APP-B", "LOAN-APP-A"}, cursorApps)
 }
 
 func (s *PolicyTestSuite) TestDecisionHistoryRejectsInvalidParameters() {

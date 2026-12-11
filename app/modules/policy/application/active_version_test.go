@@ -10,8 +10,17 @@ import (
 	"github.com/lathief/RiskForge/app/modules/policy/domain"
 )
 
-// FindActiveReference answers from the version bound to "PRODUCT|SCOPE", without its snapshot.
+// FindActiveReference checks product existence/status and follows the active binding in one call.
 func (f *fakeRepo) FindActiveReference(_ context.Context, productCode, scope string) (ActiveRef, error) {
+	if f.products != nil {
+		p, ok := f.products[productCode]
+		if !ok {
+			return ActiveRef{}, ErrProductNotFound
+		}
+		if !p.Active {
+			return ActiveRef{}, ErrProductInactive
+		}
+	}
 	v, ok := f.active[productCode+"|"+scope]
 	if !ok {
 		return ActiveRef{}, ErrNoActivePolicy

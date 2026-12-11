@@ -14,6 +14,12 @@ const packageColumns = `p.id::text AS id, p.product_id::text AS product_id, pr.c
 
 const packageFrom = ` FROM policy.policy_packages p JOIN catalog.products pr ON pr.id = p.product_id`
 
+const versionSummaryColumns = `v.id::text AS id, v.package_id::text AS package_id, pr.code AS product_code, p.scope,
+	v.version_number, v.status, v.description, COALESCE(v.based_on_version_id::text, '') AS based_on_id,
+	v.dictionary_schema_version, NULL::text AS snapshot, COALESCE(v.checksum, '') AS checksum,
+	COALESCE(v.submitted_by::text, '') AS submitted_by, v.submitted_at,
+	COALESCE(v.created_by::text, '') AS created_by, v.created_at, v.updated_at`
+
 const versionColumns = `v.id::text AS id, v.package_id::text AS package_id, pr.code AS product_code, p.scope,
 	v.version_number, v.status, v.description, COALESCE(v.based_on_version_id::text, '') AS based_on_id,
 	v.dictionary_schema_version, v.snapshot::text AS snapshot, COALESCE(v.checksum, '') AS checksum,
@@ -124,8 +130,19 @@ func (r *PolicyRepository) FindPackage(ctx context.Context, id string, forUpdate
 
 type summaryRow struct {
 	packageRow
-	VersionCount int     `db:"version_count"`
-	LatestID     *string `db:"latest_id"`
+	VersionCount              int        `db:"version_count"`
+	LatestID                  *string    `db:"lv_id"`
+	LatestVersionNumber       *int       `db:"lv_version_number"`
+	LatestStatus              *string    `db:"lv_status"`
+	LatestDescription         *string    `db:"lv_description"`
+	LatestBasedOnID           *string    `db:"lv_based_on_id"`
+	LatestDictionarySchemaVer *int64     `db:"lv_dictionary_schema_version"`
+	LatestChecksum            *string    `db:"lv_checksum"`
+	LatestSubmittedBy         *string    `db:"lv_submitted_by"`
+	LatestSubmittedAt         *time.Time `db:"lv_submitted_at"`
+	LatestCreatedBy           *string    `db:"lv_created_by"`
+	LatestCreatedAt           *time.Time `db:"lv_created_at"`
+	LatestUpdatedAt           *time.Time `db:"lv_updated_at"`
 }
 
 func (r *PolicyRepository) ListPackages(ctx context.Context, f application.ListFilter) ([]application.PackageSummary, int64, error) {
@@ -140,12 +157,29 @@ func (r *PolicyRepository) ListPackages(ctx context.Context, f application.ListF
 		`SELECT COUNT(*)`+packageFrom+` WHERE ($1::text IS NULL OR pr.code = $1::text)`, product); err != nil {
 		return nil, 0, err
 	}
+	// LATERAL joins fetch version count and latest version summary in one query without reading snapshot JSONB.
 	var rows []summaryRow
 	if err := q.Select(&rows,
 		`SELECT `+packageColumns+`,
-		        (SELECT COUNT(*) FROM policy.policy_versions c WHERE c.package_id = p.id)::int AS version_count,
-		        (SELECT l.id::text FROM policy.policy_versions l WHERE l.package_id = p.id
-		          ORDER BY l.version_number DESC LIMIT 1) AS latest_id`+packageFrom+`
+		        COALESCE(vc.version_count, 0)::int AS version_count,
+		        lv.id::text AS lv_id, lv.version_number AS lv_version_number, lv.status AS lv_status,
+		        lv.description AS lv_description, COALESCE(lv.based_on_version_id::text, '') AS lv_based_on_id,
+		        lv.dictionary_schema_version AS lv_dictionary_schema_version, COALESCE(lv.checksum, '') AS lv_checksum,
+		        COALESCE(lv.submitted_by::text, '') AS lv_submitted_by, lv.submitted_at AS lv_submitted_at,
+		        COALESCE(lv.created_by::text, '') AS lv_created_by, lv.created_at AS lv_created_at,
+		        lv.updated_at AS lv_updated_at`+packageFrom+`
+		   LEFT JOIN LATERAL (
+		        SELECT COUNT(*) AS version_count FROM policy.policy_versions c WHERE c.package_id = p.id
+		   ) vc ON TRUE
+		   LEFT JOIN LATERAL (
+		        SELECT v.id, v.version_number, v.status, v.description, v.based_on_version_id,
+		               v.dictionary_schema_version, v.checksum, v.submitted_by, v.submitted_at,
+		               v.created_by, v.created_at, v.updated_at
+		          FROM policy.policy_versions v
+		         WHERE v.package_id = p.id
+		         ORDER BY v.version_number DESC
+		         LIMIT 1
+		   ) lv ON TRUE
 		  WHERE ($1::text IS NULL OR pr.code = $1::text)
 		  ORDER BY pr.code, p.scope
 		  LIMIT $2 OFFSET $3`,
@@ -156,11 +190,14 @@ func (r *PolicyRepository) ListPackages(ctx context.Context, f application.ListF
 	for _, row := range rows {
 		item := application.PackageSummary{Package: row.toDomain(), VersionCount: row.VersionCount}
 		if row.LatestID != nil {
-			latest, err := r.FindVersion(ctx, *row.LatestID, false)
-			if err != nil {
-				return nil, 0, err
+			item.LatestVersion = domain.Version{
+				ID: *row.LatestID, PackageID: row.ID, ProductCode: row.ProductCode, Scope: row.Scope,
+				Number: *row.LatestVersionNumber, Status: domain.Status(*row.LatestStatus),
+				Description: *row.LatestDescription, BasedOnID: *row.LatestBasedOnID,
+				DictionarySchemaVersion: *row.LatestDictionarySchemaVer, Checksum: *row.LatestChecksum,
+				SubmittedBy: *row.LatestSubmittedBy, SubmittedAt: row.LatestSubmittedAt,
+				CreatedBy: *row.LatestCreatedBy, CreatedAt: *row.LatestCreatedAt, UpdatedAt: *row.LatestUpdatedAt,
 			}
-			item.LatestVersion = latest
 		}
 		items = append(items, item)
 	}
@@ -200,35 +237,42 @@ func (r *PolicyRepository) FindVersion(ctx context.Context, id string, forUpdate
 }
 
 type activeRefRow struct {
-	VersionID     string `db:"version_id"`
-	VersionNumber int    `db:"version_number"`
-	Status        string `db:"status"`
-	Checksum      string `db:"checksum"`
-	ProductCode   string `db:"product_code"`
-	Scope         string `db:"scope"`
+	ProductCode   string  `db:"product_code"`
+	ProductActive bool    `db:"product_active"`
+	Scope         string  `db:"scope"`
+	VersionID     *string `db:"version_id"`
+	VersionNumber *int    `db:"version_number"`
+	Status        *string `db:"status"`
+	Checksum      string  `db:"checksum"`
 }
 
-// FindActiveReference follows the active binding of the package of (productCode, scope). The
-// join returns at most one row because package_id is the primary key of the binding, and it
-// does not read the snapshot, so it stays small however large the policy is.
+// FindActiveReference checks product existence/status and follows the active binding of
+// (productCode, scope) in a single LEFT JOIN query without reading the snapshot.
 func (r *PolicyRepository) FindActiveReference(ctx context.Context, productCode, scope string) (application.ActiveRef, error) {
 	var rows []activeRefRow
 	if err := r.db.Querier(ctx).Select(&rows,
-		`SELECT v.id::text AS version_id, v.version_number, v.status, COALESCE(v.checksum, '') AS checksum,
-		        pr.code AS product_code, p.scope
-		   FROM policy.active_policy_bindings b
-		   JOIN policy.policy_versions v ON v.id = b.policy_version_id
-		   JOIN policy.policy_packages p ON p.id = b.package_id
-		   JOIN catalog.products pr ON pr.id = p.product_id
-		  WHERE pr.code = $1 AND p.scope = $2`, productCode, scope); err != nil {
+		`SELECT pr.code AS product_code, (pr.status = 'ACTIVE') AS product_active,
+		        COALESCE(p.scope, $2) AS scope, v.id::text AS version_id,
+		        v.version_number, v.status, COALESCE(v.checksum, '') AS checksum
+		   FROM catalog.products pr
+		   LEFT JOIN policy.policy_packages p ON p.product_id = pr.id AND p.scope = $2
+		   LEFT JOIN policy.active_policy_bindings b ON b.package_id = p.id
+		   LEFT JOIN policy.policy_versions v ON v.id = b.policy_version_id
+		  WHERE pr.code = $1`, productCode, scope); err != nil {
 		return application.ActiveRef{}, err
 	}
 	if len(rows) == 0 {
-		return application.ActiveRef{}, application.ErrNoActivePolicy
+		return application.ActiveRef{}, application.ErrProductNotFound
 	}
 	row := rows[0]
+	if !row.ProductActive {
+		return application.ActiveRef{}, application.ErrProductInactive
+	}
+	if row.VersionID == nil {
+		return application.ActiveRef{}, application.ErrNoActivePolicy
+	}
 	return application.ActiveRef{
-		VersionID: row.VersionID, Number: row.VersionNumber, Status: domain.Status(row.Status),
+		VersionID: *row.VersionID, Number: *row.VersionNumber, Status: domain.Status(*row.Status),
 		Checksum: row.Checksum, ProductCode: row.ProductCode, Scope: row.Scope,
 	}, nil
 }
@@ -236,7 +280,7 @@ func (r *PolicyRepository) FindActiveReference(ctx context.Context, productCode,
 func (r *PolicyRepository) ListVersions(ctx context.Context, packageID string) ([]domain.Version, error) {
 	var rows []versionRow
 	if err := r.db.Querier(ctx).Select(&rows,
-		`SELECT `+versionColumns+versionFrom+` WHERE v.package_id = $1::uuid ORDER BY v.version_number DESC`,
+		`SELECT `+versionSummaryColumns+versionFrom+` WHERE v.package_id = $1::uuid ORDER BY v.version_number DESC`,
 		packageID); err != nil {
 		return nil, err
 	}

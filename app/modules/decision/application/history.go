@@ -2,8 +2,51 @@ package application
 
 import (
 	"context"
+	"encoding/base64"
+	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
+
+// HistoryCursorStart requests keyset pagination from the very first row without running COUNT(*).
+const HistoryCursorStart = "start"
+
+// HistoryCursor is the decoded keyset position of a stored decision (created_at, id).
+type HistoryCursor struct {
+	CreatedAt time.Time
+	ID        string
+}
+
+// EncodeHistoryCursor encodes a keyset cursor as an opaque base64url token.
+func EncodeHistoryCursor(createdAt time.Time, id string) string {
+	raw := strconv.FormatInt(createdAt.UTC().UnixNano(), 10) + ":" + id
+	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+}
+
+// DecodeHistoryCursor decodes an opaque cursor. HistoryCursorStart yields (zero, false, nil)
+// meaning "cursor mode from the beginning".
+func DecodeHistoryCursor(token string) (HistoryCursor, bool, error) {
+	if token == "" {
+		return HistoryCursor{}, false, nil
+	}
+	if token == HistoryCursorStart {
+		return HistoryCursor{}, false, nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil {
+		return HistoryCursor{}, false, fmt.Errorf("invalid cursor")
+	}
+	tsPart, idPart, ok := strings.Cut(string(raw), ":")
+	if !ok || !uuidPattern.MatchString(idPart) {
+		return HistoryCursor{}, false, fmt.Errorf("invalid cursor")
+	}
+	nanos, err := strconv.ParseInt(tsPart, 10, 64)
+	if err != nil {
+		return HistoryCursor{}, false, fmt.Errorf("invalid cursor")
+	}
+	return HistoryCursor{CreatedAt: time.Unix(0, nanos).UTC(), ID: idPart}, true, nil
+}
 
 // Paging bounds of the decision history, the same as every list in the API.
 const (
@@ -20,6 +63,7 @@ type HistoryFilter struct {
 	FinalDecision   string
 	PolicyVersionID string
 	From, To        *time.Time
+	Cursor          string
 	Page            int
 	PerPage         int
 }
@@ -41,15 +85,17 @@ type DecisionSummary struct {
 
 // HistoryPage is one page of decision summaries, newest first.
 type HistoryPage struct {
-	Items   []DecisionSummary
-	Total   int64
-	Page    int
-	PerPage int
+	Items      []DecisionSummary
+	Total      int64
+	Page       int
+	PerPage    int
+	NextCursor string
+	CursorMode bool
 }
 
 // HistoryReader reads stored decisions.
 type HistoryReader interface {
-	Search(ctx context.Context, f HistoryFilter) ([]DecisionSummary, int64, error)
+	Search(ctx context.Context, f HistoryFilter) (items []DecisionSummary, total int64, nextCursor string, err error)
 }
 
 // HistoryService searches the stored decisions for an auditor. It only reads.
@@ -80,6 +126,11 @@ func (f HistoryFilter) Validate() error {
 	if f.From != nil && f.To != nil && !f.From.Before(*f.To) {
 		add("to", "must_be_after_from")
 	}
+	if f.Cursor != "" {
+		if _, _, err := DecodeHistoryCursor(f.Cursor); err != nil {
+			add("cursor", "invalid_format")
+		}
+	}
 	if f.Page > MaxPage {
 		add("page", "must_be_between_1_and_10000")
 	}
@@ -103,9 +154,12 @@ func (s *HistoryService) Decisions(ctx context.Context, f HistoryFilter) (Histor
 	if f.PerPage < 1 {
 		f.PerPage = DefaultPerPage
 	}
-	items, total, err := s.reader.Search(ctx, f)
+	items, total, nextCursor, err := s.reader.Search(ctx, f)
 	if err != nil {
 		return HistoryPage{}, err
 	}
-	return HistoryPage{Items: items, Total: total, Page: f.Page, PerPage: f.PerPage}, nil
+	return HistoryPage{
+		Items: items, Total: total, Page: f.Page, PerPage: f.PerPage,
+		NextCursor: nextCursor, CursorMode: f.Cursor != "",
+	}, nil
 }
