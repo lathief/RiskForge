@@ -11,7 +11,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/expr-lang/expr/ast"
-	"github.com/expr-lang/expr/parser"
 )
 
 // RF-012: the pure RAC evaluator.
@@ -125,13 +124,9 @@ func CompileRules(rules []Rule, env Environment) (*CompiledRules, error) {
 		if utf8.RuneCountInString(r.Expression) > MaxExpressionLength {
 			return nil, &CompileError{RuleCode: r.Code, Issues: []Issue{{Code: "too_long", Message: "expression is too long"}}}
 		}
-		analysis := Analyze(r.Expression, env)
+		analysis, tree := analyze(r.Expression, env)
 		if !analysis.OK() {
 			return nil, &CompileError{RuleCode: r.Code, Issues: analysis.Issues}
-		}
-		tree, err := parser.Parse(r.Expression)
-		if err != nil {
-			return nil, &CompileError{RuleCode: r.Code, Issues: []Issue{{Code: IssueSyntaxError, Message: describe(err)}}}
 		}
 		c := &converter{env: env, source: []rune(r.Expression)}
 		eval, err := c.convert(tree.Node)

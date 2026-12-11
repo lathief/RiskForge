@@ -105,9 +105,16 @@ var allowedUnary = map[string]bool{"not": true, "!": true, "-": true, "+": true}
 // messages stay about the real mistake: syntax, then the allowed subset and known names, then
 // types.
 func Analyze(expression string, env Environment) Analysis {
+	analysis, _ := analyze(expression, env)
+	return analysis
+}
+
+// analyze parses expression once and returns both the Analysis and the parsed syntax tree so
+// CompileRules can convert the tree directly without a second parser.Parse pass.
+func analyze(expression string, env Environment) (Analysis, *parser.Tree) {
 	tree, err := parser.Parse(expression)
 	if err != nil {
-		return Analysis{Issues: []Issue{{Code: IssueSyntaxError, Message: describe(err)}}}
+		return Analysis{Issues: []Issue{{Code: IssueSyntaxError, Message: describe(err)}}}, nil
 	}
 
 	// A list is only valid as the right side of `in`, which is all the compiler accepts (ARC-12).
@@ -118,7 +125,7 @@ func Analyze(expression string, env Environment) Analysis {
 	ast.Walk(&tree.Node, w)
 	result := Analysis{Variables: sortedKeys(w.names), Issues: w.issues}
 	if len(result.Issues) > 0 {
-		return result
+		return result, nil
 	}
 
 	_, err = expr.Compile(expression,
@@ -128,8 +135,9 @@ func Analyze(expression string, env Environment) Analysis {
 	)
 	if err != nil {
 		result.Issues = append(result.Issues, Issue{Code: IssueTypeError, Message: describe(err)})
+		return result, nil
 	}
-	return result
+	return result, tree
 }
 
 // describe returns the first line of an expression error, without the source snippet.

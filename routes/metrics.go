@@ -1,6 +1,9 @@
 package routes
 
 import (
+	"database/sql"
+
+	"github.com/lathief/RiskForge/app/facades"
 	decisioninfra "github.com/lathief/RiskForge/app/modules/decision/infrastructure"
 	"github.com/lathief/RiskForge/app/platform/metrics"
 )
@@ -20,4 +23,16 @@ func registerCacheMetrics(resolver *decisioninfra.PolicyResolver) {
 		func() float64 { return float64(resolver.CacheStats().Waits) })
 	r.NewGaugeFunc("riskforge_policy_cache_entries", "Compiled policies held in memory.",
 		func() float64 { return float64(resolver.CacheStats().Entries) })
+}
+
+// registerDBStatsMetrics exports PostgreSQL sql.DB pool statistics on scrape.
+func registerDBStatsMetrics() {
+	metrics.RegisterDBStats(metrics.Default, func() sql.DBStats {
+		if orm := facades.Orm(); orm != nil {
+			if sqlDB, err := orm.DB(); err == nil && sqlDB != nil {
+				return sqlDB.Stats()
+			}
+		}
+		return sql.DBStats{}
+	})
 }

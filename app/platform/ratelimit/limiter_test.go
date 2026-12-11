@@ -103,15 +103,15 @@ func TestATableOfActiveClientsStaysBounded(t *testing.T) {
 	assert.True(t, untracked)
 	assert.Positive(t, wait)
 	assert.Equal(t, uint64(3), l.FullCount())
-	assert.Len(t, l.buckets, MaxKeys)
+	assert.Equal(t, MaxKeys, l.Len())
 	_, _, untracked = l.Take("k0")
 	assert.False(t, untracked, "a tracked client keeps its own bucket")
-	// After they refill, the sweep frees the table and the newcomer is tracked.
+	// After they refill, the sampled sweep frees slots on the shard and the newcomer is tracked.
 	c.advance(time.Minute)
 	ok, _ = l.Allow("newcomer")
 	assert.True(t, ok)
-	assert.Less(t, len(l.buckets), MaxKeys)
-	assert.Contains(t, l.buckets, "newcomer")
+	assert.Less(t, l.Len(), MaxKeys)
+	assert.True(t, l.hasKey("newcomer"))
 }
 
 func TestConcurrentCallsNeverAllowMoreThanTheBurst(t *testing.T) {

@@ -8,7 +8,7 @@ import (
 )
 
 func TestGateRefusesBeyondTheLimitAndFreesPlaces(t *testing.T) {
-	g := &Gate{limit: 2}
+	g := NewGate(2)
 	assert.True(t, g.Enter())
 	assert.True(t, g.Enter())
 	assert.False(t, g.Enter(), "a third request is refused")
@@ -32,7 +32,7 @@ func TestGateWithoutALimitAcceptsEverything(t *testing.T) {
 }
 
 func TestGateNeverAdmitsMoreThanTheLimitUnderContention(t *testing.T) {
-	g := &Gate{limit: 7}
+	g := NewGate(7)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	admitted := 0

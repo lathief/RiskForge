@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"database/sql"
 	"fmt"
 	"strings"
 	"sync"
@@ -123,4 +124,29 @@ func TestObserveHelpersUseTheDefaultRegistry(t *testing.T) {
 		"riskforge_uptime_seconds", "riskforge_go_goroutines"} {
 		assert.Contains(t, out, "# TYPE "+name+" ")
 	}
+}
+
+func TestHeapAllocAndDBStatsExport(t *testing.T) {
+	assert.Positive(t, heapAllocBytes(), "runtime/metrics must report non-zero heap allocation without STW")
+
+	r := NewRegistry()
+	RegisterDBStats(r, func() sql.DBStats {
+		return sql.DBStats{
+			MaxOpenConnections: 64,
+			OpenConnections:    12,
+			InUse:              4,
+			Idle:               8,
+			WaitCount:          3,
+			WaitDuration:       250 * time.Millisecond,
+			MaxIdleClosed:      2,
+			MaxLifetimeClosed:  1,
+		}
+	})
+	out := render(r)
+	assert.Contains(t, out, "riskforge_db_pool_max_open_connections 64\n")
+	assert.Contains(t, out, "riskforge_db_pool_open_connections 12\n")
+	assert.Contains(t, out, "riskforge_db_pool_in_use_connections 4\n")
+	assert.Contains(t, out, "riskforge_db_pool_idle_connections 8\n")
+	assert.Contains(t, out, "riskforge_db_pool_wait_count_total 3\n")
+	assert.Contains(t, out, "riskforge_db_pool_wait_duration_seconds_total 0.25\n")
 }

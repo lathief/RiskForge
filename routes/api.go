@@ -115,6 +115,7 @@ func Api() {
 	decisionDB := dbManager.WithModule(moduleDecision)
 	policyResolver := decisioninfra.NewPolicyResolver(policyService)
 	registerCacheMetrics(policyResolver)
+	registerDBStatsMetrics()
 	decisionController := controllers.NewDecisionController(
 		decisionapp.NewEvaluationService(policyResolver,
 			decisioninfra.NewDecisionRepository(decisionDB), decisionDB))
