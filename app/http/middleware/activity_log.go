@@ -97,7 +97,7 @@ func captureRequest(ctx http.Context, start time.Time) logging.ActivityEntry {
 	req := ctx.Request()
 	entry := logging.ActivityEntry{
 		Host:           logging.Cap(req.Host()),
-		ClientIP:       req.Ip(),
+		ClientIP:       ResolveClientIP(ctx),
 		Referer:        logging.SafeURL(req.Header("Referer")),
 		ClientApp:      logging.Cap(req.Header("X-App")),
 		Method:         req.Method(),

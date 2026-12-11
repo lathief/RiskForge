@@ -257,3 +257,19 @@ func TestValidateConfigHTTPBodiesOnlyInLocalOrTesting(t *testing.T) {
 	assert.ErrorContains(t, check("", "1"), "LOG_HTTP_BODIES")
 	assert.ErrorContains(t, check("local", "yes"), "LOG_HTTP_BODIES", "a typo is not silently read as off")
 }
+
+func TestValidateConfigCORS(t *testing.T) {
+	check := func(env, origins string) error {
+		values := validValues()
+		values["app.env"] = env
+		values["cors.allowed_origins_env"] = origins
+		return ValidateConfig(func(k string) string { return values[k] })
+	}
+	assert.NoError(t, check("production", ""), "empty allowlist is closed by default")
+	assert.NoError(t, check("production", "https://console.riskforge.local,https://ops.riskforge.local"))
+	assert.NoError(t, check("local", "*"))
+	assert.ErrorContains(t, check("production", "*"), "CORS_ALLOWED_ORIGINS")
+	assert.ErrorContains(t, check("staging", "https://app.example.com,*"), "CORS_ALLOWED_ORIGINS")
+	assert.ErrorContains(t, check("production", "console.example.com"), "CORS_ALLOWED_ORIGINS")
+	assert.ErrorContains(t, check("production", "https://app.example.com/"), "CORS_ALLOWED_ORIGINS")
+}

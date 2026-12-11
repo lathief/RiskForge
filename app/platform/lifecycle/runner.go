@@ -10,6 +10,10 @@ import (
 // priority (0) and telemetry has 100 (framework v1.18.1, foundation/application.go).
 const DrainRunnerPriority = -100
 
+// DBShutdownPriority orders closing the database pool strictly after the HTTP server (0) has
+// finished serving in-flight requests and before telemetry (100).
+const DBShutdownPriority = 50
+
 // DrainRunner is a Goravel runner whose only work is at shutdown: it marks the process as
 // draining, so /health/ready answers 503, and then waits Delay before the next group (the HTTP
 // server) stops. A load balancer that polls readiness more often than Delay stops sending new
@@ -56,4 +60,31 @@ func (r *DrainRunner) Shutdown() error {
 		sleep(r.Delay)
 	}
 	return nil
+}
+
+// DBShutdownRunner closes the database connection pool after the HTTP server stops accepting
+// traffic so PostgreSQL connections terminate cleanly instead of relying on process exit.
+type DBShutdownRunner struct {
+	Close func() error
+	Log   func(event, detail string)
+}
+
+func (r *DBShutdownRunner) Signature() string     { return "riskforge:db-shutdown" }
+func (r *DBShutdownRunner) ShouldRun() bool       { return true }
+func (r *DBShutdownRunner) Run() error            { return nil }
+func (r *DBShutdownRunner) ShutdownPriority() int { return DBShutdownPriority }
+
+func (r *DBShutdownRunner) Shutdown() error {
+	if r.Close == nil {
+		return nil
+	}
+	err := r.Close()
+	if r.Log != nil {
+		if err != nil {
+			r.Log("db_close_failed", err.Error())
+		} else {
+			r.Log("db_closed", "database connection pool closed")
+		}
+	}
+	return err
 }

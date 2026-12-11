@@ -19,39 +19,19 @@ RUN go build -trimpath \
     -ldflags "-s -w -X github.com/lathief/RiskForge/app/support.Version=${VERSION} -X github.com/lathief/RiskForge/app/support.Commit=${COMMIT}" \
     -o main .
 
-FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
-# OS security fixes ahead of the pinned base image (OPS-06 / CVE-2026-140044):
-# - OpenSSL CVE-2026-124709 (HIGH, QUIC stream memory leak): fixed in 3.5.9-r2.
-# - BusyBox CVE-2026-140044 (HIGH, HTTP daemon document root disclosure): fixed in 1.37.0-r21
-#   (covers busybox, busybox-binsh, and ssl_client).
-# The Go binary does not link OpenSSL or run BusyBox httpd, but Trivy scans the base OS packages.
-# The minimum versions make the build fail rather than ship old packages if the repository lacks
-# the fix. Delete entries once the pinned base image ships those versions or later.
-RUN apk add --no-cache \
-    'libcrypto3>=3.5.9-r2' \
-    'libssl3>=3.5.9-r2' \
-    'busybox>=1.37.0-r21' \
-    'busybox-binsh>=1.37.0-r21' \
-    'ssl_client>=1.37.0-r21'
-# A fixed numeric uid and gid (ARC-11), so a platform that checks runAsNonRoot can verify that the
-# image does not run as root without resolving a user name.
-RUN addgroup -S -g 10001 app && adduser -S -u 10001 -G app app
+FROM gcr.io/distroless/static-debian12@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 WORKDIR /www
-COPY --from=builder /build/main /www/
+COPY --from=builder /build/main /www/main
 COPY --from=builder /build/public/ /www/public/
-# Goravel's own framework log (goravel-YYYY-MM-DD.log, daily) is written to storage/logs, so
-# the directory must be writable by the non-root user.
-RUN mkdir -p /www/storage/logs && chown -R app:app /www/storage
-# RiskForge's structured logs go to stdout only (`docker logs`): the activity/error/lifetime/
-# query files are not written (they are rotated since OPS-02, but a container should log to stdout
-# and leave retention to the platform), and request/response bodies are not logged.
+# RiskForge's structured logs and Goravel's framework logs both stream JSON to stdout only
+# (`docker logs`) when LOG_FILES=false: no shell, no package manager, and no writable log dir.
 ENV LOG_PRINT=true \
     LOG_FILES=false \
     LOG_HTTP_BODIES=false
-USER 10001:10001
+# Explicit numeric uid:gid matching distroless nonroot so runAsNonRoot verifies it without name lookup.
+USER 65532:65532
 EXPOSE 3000
-# The binary probes its own /health/live (REL-12); the image has no curl. Liveness, not readiness:
-# a draining instance or one whose database is down is still a running process. start-period
-# covers the boot; the probe itself gives up after 2 s.
+# The binary probes its own /health/live (REL-12); the image has no shell or curl. Liveness, not
+# readiness: a draining instance or one whose database is down is still a running process.
 HEALTHCHECK --interval=10s --timeout=3s --start-period=15s --retries=3 CMD ["/www/main", "healthcheck"]
 ENTRYPOINT ["/www/main"]

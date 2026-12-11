@@ -39,3 +39,6 @@ ensure_key DB_PASSWORD "$(rand_hex 24)"
 ensure_key JWT_SECRET "$(rand_hex 32)"
 # Shared password of the synthetic demo users. Read it from .env.dev when logging in.
 ensure_key DEMO_USER_PASSWORD "$(rand_hex 12)"
+# Host numeric UID/GID so compose.yaml runs the dev container without root or CAP_DAC_OVERRIDE.
+ensure_key UID "$(id -u)"
+ensure_key GID "$(id -g)"

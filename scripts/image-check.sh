@@ -64,17 +64,20 @@ size=$(docker image inspect "$TAG" --format '{{.Size}}')
 ok "the image builds from a clean context ($((size / 1024 / 1024)) MiB)"
 
 echo "== contents and user =="
-uid=$(docker run --rm --entrypoint id "$TAG" -u)
-[ "$uid" != "0" ] || fail "the image runs as root"
-ok "the process runs as a non-root user (uid $uid)"
 configured=$(docker image inspect "$TAG" --format '{{.Config.User}}')
 [[ "$configured" =~ ^[1-9][0-9]*(:[0-9]+)?$ ]] || fail "USER is not numeric ($configured): runAsNonRoot cannot verify a name"
 ok "USER is numeric ($configured), so runAsNonRoot can verify it"
-listing=$(docker run --rm --entrypoint sh "$TAG" -c 'ls -A /www; ls -A /www/public 2>/dev/null')
-for forbidden in .env api swagger go.mod; do
-  echo "$listing" | grep -qx "$forbidden" && fail "the image contains $forbidden"
+if docker run --rm --entrypoint /bin/sh "$TAG" -c 'exit 0' >/dev/null 2>&1; then
+  fail "the distroless release image unexpectedly contains /bin/sh"
+fi
+ok "the runtime image is distroless (no /bin/sh)"
+cid=$(docker create "$TAG")
+listing=$(docker export "$cid" | tar -tf - | sed 's|^\./||' | grep -E '^www/' || true)
+docker rm -f "$cid" >/dev/null
+for forbidden in www/.env www/api www/public/swagger www/go.mod; do
+  grep -qx "$forbidden" <<< "$listing" && fail "the image contains $forbidden"
 done
-echo "$listing" | grep -qx main || fail "the image has no /www/main"
+grep -qx "www/main" <<< "$listing" || fail "the image has no /www/main"
 ok "no .env, no api/ contract, no Swagger UI, no source in the image"
 
 echo "== startup guards =="
@@ -119,10 +122,12 @@ echo "$out" | grep -q "Migration success" || { echo "$out" | tail -5; fail "migr
 ok "the release binary runs the migrations ($(echo "$out" | grep -c 'Running: ') applied)"
 
 echo "== running API =="
-docker run -d --name "$APP" --network "$NET" "${env_args[@]}" "$TAG" >/dev/null
+docker run -d --name "$APP" --network "$NET" -p 127.0.0.1::3000 "${env_args[@]}" "$TAG" >/dev/null
+APP_PORT_HOST=$(docker port "$APP" 3000/tcp | head -1 | awk -F: '{print $NF}' | tr -d '\r')
+[ -n "$APP_PORT_HOST" ] || fail "could not determine mapped host port for $APP"
 ready=0
 for _ in $(seq 1 30); do
-  if docker exec "$APP" wget -q -O - http://127.0.0.1:3000/health/ready 2>/dev/null | grep -q '"status":"ok"'; then ready=1; break; fi
+  if curl -fsS "http://127.0.0.1:${APP_PORT_HOST}/health/ready" 2>/dev/null | grep -q '"status":"ok"'; then ready=1; break; fi
   sleep 1
 done
 [ "$ready" = 1 ] || { docker logs "$APP" 2>&1 | tail -5; fail "the API did not become ready"; }
@@ -130,7 +135,7 @@ ok "/health/ready answers ok against the database"
 tls=$(docker exec "$DB" psql -U riskforge -d riskforge -Atc "SELECT count(*) FROM pg_stat_ssl s JOIN pg_stat_activity a ON a.pid = s.pid WHERE s.ssl AND a.client_addr IS NOT NULL" 2>/dev/null || echo 0)
 [ "${tls:-0}" -gt 0 ] || fail "the API did not connect to the database over TLS"
 ok "the API connects to the database over TLS ($tls connections)"
-get() { docker exec "$APP" wget -S -q -O - "http://127.0.0.1:3000$1" 2>&1 || true; }
+get() { curl -sS -i "http://127.0.0.1:${APP_PORT_HOST}$1" 2>&1 || true; }
 get /swagger | grep -q "404" || fail "/swagger exists in the release image"
 get /openapi.yaml | grep -q "404" || fail "/openapi.yaml exists in the release image"
 ok "/swagger and /openapi.yaml are not served"
@@ -151,9 +156,9 @@ grep -q "version=$BUILD_VERSION commit=$BUILD_COMMIT" <<< "$starting" \
   || fail "the starting event does not carry the build identity: $starting"
 ok "the starting event names the version and commit given to the build"
 grep -q '"requestID"' <<< "$logs" || fail "no structured activity entry on stdout"
-files=$(docker exec "$APP" sh -c 'ls /www/storage/logs' 2>/dev/null | grep -v '^goravel-' || true)
-[ -z "$files" ] || fail "the release image wrote log files: $files"
-ok "the structured logs go to stdout and no log file is written"
+diff_logs=$(docker diff "$APP" 2>/dev/null | grep '/www/storage/logs/' || true)
+[ -z "$diff_logs" ] || fail "the release image wrote log files: $diff_logs"
+ok "the structured and framework logs go to stdout and no log file is written"
 
 echo "== healthcheck =="
 health=""
@@ -182,10 +187,11 @@ ok "SIGTERM ends the process with exit code 0, a draining and a stopped event"
 
 echo "== drain before stop (SHUTDOWN_DRAIN_MS) =="
 docker rm -f "$APP" >/dev/null
-docker run -d --name "$APP" --network "$NET" "${env_args[@]}" -e SHUTDOWN_DRAIN_MS=5000 "$TAG" >/dev/null
+docker run -d --name "$APP" --network "$NET" -p 127.0.0.1::3000 "${env_args[@]}" -e SHUTDOWN_DRAIN_MS=5000 "$TAG" >/dev/null
+APP_PORT_HOST=$(docker port "$APP" 3000/tcp | head -1 | awk -F: '{print $NF}' | tr -d '\r')
 ready=0
 for _ in $(seq 1 30); do
-  if docker exec "$APP" wget -q -O - http://127.0.0.1:3000/health/ready 2>/dev/null | grep -q '"status":"ok"'; then ready=1; break; fi
+  if curl -fsS "http://127.0.0.1:${APP_PORT_HOST}/health/ready" 2>/dev/null | grep -q '"status":"ok"'; then ready=1; break; fi
   sleep 1
 done
 [ "$ready" = 1 ] || { docker logs "$APP" 2>&1 | tail -5; fail "the second API did not become ready"; }
