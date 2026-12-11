@@ -400,7 +400,7 @@ func (s *PolicyTestSuite) TestConcurrentSubmitsOpenOneRequest() {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			_, errs[i] = svc.Submit(context.Background(), analyst, v1)
+			_, _, errs[i] = svc.Submit(context.Background(), analyst, v1)
 		}(i)
 	}
 	wg.Wait()

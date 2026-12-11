@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/lathief/RiskForge/app/modules/approval/domain"
 	"github.com/lathief/RiskForge/app/platform/tx"
@@ -20,13 +21,22 @@ var (
 
 // SubmittedPolicy is what the approval module knows about a policy version.
 type SubmittedPolicy struct {
-	VersionID   string
-	ProductCode string
-	PolicyScope string
-	Number      int
-	Status      string
-	Checksum    string
-	SubmittedBy string
+	VersionID               string
+	PackageID               string
+	ProductCode             string
+	PolicyScope             string
+	Number                  int
+	Status                  string
+	Description             string
+	BasedOnID               string
+	DictionarySchemaVersion int64
+	Checksum                string
+	Snapshot                []byte
+	SubmittedBy             string
+	SubmittedAt             *time.Time
+	CreatedBy               string
+	CreatedAt               time.Time
+	UpdatedAt               time.Time
 }
 
 // PolicyGateway reaches the policy module through its use cases. Errors of the policy module
@@ -141,8 +151,11 @@ func NewRequestService(requests RequestRepository, workflows Repository, policie
 // current workflow version of the product and policy scope. If any part fails, nothing is
 // stored and the draft stays a DRAFT. Errors: the policy module's errors (not found, frozen,
 // invalid), ErrNoWorkflow, or a server fault.
-func (s *RequestService) Submit(ctx context.Context, actorID, versionID string) (domain.Request, error) {
-	var out domain.Request
+func (s *RequestService) Submit(ctx context.Context, actorID, versionID string) (domain.Request, SubmittedPolicy, error) {
+	var (
+		out    domain.Request
+		frozen SubmittedPolicy
+	)
 	err := s.tx.WithinTransaction(ctx, func(ctx context.Context) error {
 		p, err := s.policies.Find(ctx, versionID)
 		if err != nil {
@@ -155,7 +168,7 @@ func (s *RequestService) Submit(ctx context.Context, actorID, versionID string) 
 		if err != nil {
 			return err
 		}
-		frozen, err := s.policies.Submit(ctx, actorID, versionID)
+		frozen, err = s.policies.Submit(ctx, actorID, versionID)
 		if err != nil {
 			return err
 		}
@@ -180,9 +193,9 @@ func (s *RequestService) Submit(ctx context.Context, actorID, versionID string) 
 		return err
 	})
 	if err != nil {
-		return domain.Request{}, err
+		return domain.Request{}, SubmittedPolicy{}, err
 	}
-	return out, nil
+	return out, frozen, nil
 }
 
 // Act applies one approver action. The request row is locked for the whole transaction, so two
