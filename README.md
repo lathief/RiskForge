@@ -1,14 +1,59 @@
 # RiskForge
 
 [![CI](https://github.com/lathief/RiskForge/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lathief/RiskForge/actions/workflows/ci.yml)
+[![API Docs](https://github.com/lathief/RiskForge/actions/workflows/pages.yml/badge.svg?branch=main)](https://lathief.github.io/RiskForge/)
+![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)
+![Coverage](https://img.shields.io/badge/Coverage-90.1%25-brightgreen)
+![License](https://img.shields.io/badge/License-MIT-blue)
 
-Bahasa Indonesia: [README.id.md](README.id.md).
+Bahasa Indonesia: [README.id.md](README.id.md) · Interactive API Reference: [Redoc (GitHub Pages)](https://lathief.github.io/RiskForge/).
+
+| Coverage | Automated Tests | Engine Latency | Overload Stress | HTTP Contract | Architecture |
+|---|---|---|---|---|---|
+| **90.1%** combined ([COVERAGE.md](docs/COVERAGE.md)) | **924+ `-race`** tests ([TESTING.md](docs/TESTING.md)) | **25–60 µs** pure / ~25 ms E2E ([BENCHMARK.md](docs/BENCHMARK.md)) | **0 × `500`** at 512 workers ([STRESS.md](docs/STRESS.md)) | **46 OpenAPI 3.1** ops ([openapi.yaml](api/openapi/openapi.yaml)) | **30 ADRs** ([docs/adr/](docs/adr/)) |
 
 **A credit decision platform backend in Go**: risk teams version, test, and approve credit policies (Risk Acceptance Criteria, scorecards, decision matrices), and a Loan Application system asks the API for an auditable `APPROVE` / `REFER` / `REJECT`.
 
 Built as a **modular monolith** on Goravel v1.18 with the official Fiber HTTP driver and PostgreSQL 18, developed ticket by ticket with tests, ADRs, and verification evidence for every change. All data is synthetic.
 
 > **Status:** Milestones 1 to 5, operational hardening OPS-01 to OPS-06, and post-review fixes (REV-01) are merged to `main` (latest: PR #21). Open findings, with severity and the work that closes each one, are in [BACKLOG.md](docs/BACKLOG.md). See [Roadmap](#roadmap).
+
+## Architecture & lifecycle
+
+```mermaid
+flowchart LR
+    subgraph Authoring["1. Authoring"]
+        A[Catalog + Dictionary] --> B[Policy Draft<br/>RAC · Scorecard · Matrix · Tests]
+        B --> C[Validate + Simulate]
+    end
+    subgraph Governance["2. Governance"]
+        C -->|Freeze SHA-256| D[Multi-Tier Approval<br/>Maker-Checker + Diff]
+        D -->|Atomic Publish| E[Active Policy Binding]
+    end
+    subgraph Execution["3. Decision & Audit"]
+        E --> F[POST /decisions/evaluate<br/>Idempotent · Compiled Cache]
+        F --> G[Immutable Run + Trace<br/>Audit Log · /metrics]
+    end
+```
+
+```mermaid
+flowchart TD
+    Clients[Loan Application / Risk Staff] -->|"REST + Bearer JWT"| HTTP[Goravel + Fiber HTTP Layer]
+    subgraph Monolith["RiskForge Modular Monolith (1 Go process)"]
+        HTTP --> ID[identity]
+        HTTP --> CAT[catalog]
+        HTTP --> DICT[dictionary]
+        HTTP --> POL[policy]
+        HTTP --> ENG[decision + ruleengine + simulation]
+        HTTP --> APP[approval]
+        APP --> AUD[audit]
+        PLAT[platform: tx · logging · metrics · ratelimit · drain]
+    end
+    ID & CAT & DICT & POL & ENG & APP & AUD --> PLAT
+    PLAT --> PG[(PostgreSQL 18<br/>1 schema per module)]
+```
+
+Full module graph, middleware chain, and transaction boundaries: [ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Engineering decisions worth reading
 
@@ -48,11 +93,11 @@ Stated here so that nobody has to discover them. Each one is a row of [BACKLOG.m
 Prerequisites: Docker Engine with Compose v2, and Bash (Git Bash on Windows).
 
 ```sh
-./scripts/init-dev-env.sh                                   # random local secrets in .env.dev
-docker compose -p rf-dev --env-file .env.dev up -d          # API on 127.0.0.1:3000 + PostgreSQL
+./scripts/init-dev-env.sh                                            # random local secrets in .env.dev
+docker compose -p rf-dev --env-file .env.dev up -d --wait            # API on 127.0.0.1:3000 + PostgreSQL (waits until healthy)
 docker compose -p rf-dev --env-file .env.dev exec -T api ./artisan migrate
 docker compose -p rf-dev --env-file .env.dev exec -T api ./artisan db:seed
-curl http://127.0.0.1:3000/health/ready                       # first start compiles the app: retry for a minute or two if refused
+curl http://127.0.0.1:3000/health/ready                              # {"status":"ok"}
 ```
 
 Then open <http://127.0.0.1:3000/swagger>, or follow [GETTING_STARTED.md](docs/GETTING_STARTED.md) for your first authenticated request.
@@ -65,7 +110,25 @@ One command starts a fresh stack, runs a story with synthetic applicants, and re
 ./scripts/demo.sh --project rf-live-demo
 ```
 
-The real output, the applicants, and what to notice are in [DEMO.md](docs/DEMO.md).
+Excerpt from a real run ([DEMO.md](docs/DEMO.md) has the full 12-step output):
+
+```text
+-> POST /decisions/evaluate (approve-example.json)
+   final_decision: APPROVE | risk_grade: A | total_score: 685.00
+-> POST /decisions/evaluate (invalid-null-income.json)
+   HTTP 422 INPUT_VALIDATION_ERROR (never disguised as a business REJECT)
+-> POST /decisions/evaluate (same Idempotency-Key)
+   Idempotent-Replayed: true (same decision_id, zero re-evaluation)
+-> POST /policies/{policy}/clone -> PUT rac-rules (min age 21 -> 30)
+-> POST /policy-versions/{draft}/simulate
+   final_decision: REJECT | stored: false (production still APPROVEs)
+-> POST /policy-versions/{draft}/submit -> 2-tier approve (RISK_LEAD -> HEAD_OF_RISK)
+   status: APPROVED -> atomic publish v2 ACTIVE, v1 ARCHIVED
+-> POST /decisions/evaluate (same applicant, new key)
+   final_decision: REJECT | reason_codes: ["AGE_BELOW_MINIMUM"]
+-> GET /audit/events?aggregate_type=APPROVAL_REQUEST
+   OPENED -> ACTION(RISK_LEAD) -> ACTION(HEAD_OF_RISK) -> PUBLISHED -> CLOSED
+```
 
 ## Testing
 
@@ -84,7 +147,7 @@ Go 1.26 · Goravel v1.18 · Fiber (via `goravel/fiber`) · PostgreSQL 18 · JWT 
 
 ## API
 
-46 operations. The contract, with every parameter, status, and required permission, is [api/openapi/openapi.yaml](api/openapi/openapi.yaml); real requests and responses are in [API_EXAMPLES.md](docs/API_EXAMPLES.md); a generated Postman collection is in [api/postman/](api/postman/).
+46 operations. Browse the [interactive Redoc API Reference](https://lathief.github.io/RiskForge/) (published from `.github/workflows/pages.yml`), inspect the single-source contract in [api/openapi/openapi.yaml](api/openapi/openapi.yaml), copy real `curl` examples from [API_EXAMPLES.md](docs/API_EXAMPLES.md), or import the generated Postman collection in [api/postman/](api/postman/).
 
 | Area | Paths | Who |
 |---|---|---|
