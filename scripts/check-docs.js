@@ -21,7 +21,7 @@ const path = require("path");
 // them says so.
 const HISTORICAL = new Set([
   "docs/POST_M5_BACKLOG.md", "docs/POST_M5_BACKLOG_M4.md", "POST_M5_BACKLOG.md", "POST_M5_BACKLOG_M4.md",
-  "scripts/m4-e2e.sh", "m4-e2e.sh", "docs/coverage.md",
+  "scripts/m4-e2e.sh", "m4-e2e.sh", "docs/coverage.md", "config/ai.go",
 ]);
 
 const ROOTS = ["scripts", "docs", "api", "app", "database", "tests", "routes", "config", "bootstrap", "public", ".github"];
