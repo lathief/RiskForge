@@ -3,20 +3,20 @@
 [![CI](https://github.com/lathief/RiskForge/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lathief/RiskForge/actions/workflows/ci.yml)
 [![API Docs](https://github.com/lathief/RiskForge/actions/workflows/pages.yml/badge.svg?branch=main)](https://lathief.github.io/RiskForge/)
 ![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)
-![Coverage](https://img.shields.io/badge/Coverage-90.1%25-brightgreen)
+![Coverage](https://img.shields.io/badge/Coverage-87.4%25-brightgreen)
 ![License](https://img.shields.io/badge/License-MIT-blue)
 
 English: [README.md](README.md) · Referensi API Interaktif: [Redoc (GitHub Pages)](https://lathief.github.io/RiskForge/).
 
 | Cakupan Tes | Tes Otomatis | Latensi Mesin | Uji Stres Overload | Kontrak HTTP | Arsitektur |
 |---|---|---|---|---|---|
-| **90.1%** gabungan ([COVERAGE.md](docs/COVERAGE.md)) | **935+ tes `-race`** ([TESTING.md](docs/TESTING.md)) | **25–60 µs** murni / ~25 ms E2E ([BENCHMARK.md](docs/BENCHMARK.md)) | **0 × `500`** pada 512 worker ([STRESS.md](docs/STRESS.md)) | **46 operasi OpenAPI 3.1** ([openapi.yaml](api/openapi/openapi.yaml)) | **31 ADR** ([docs/adr/](docs/adr/)) |
+| **87.4%** gabungan ([COVERAGE.md](docs/COVERAGE.md)) | **950+ tes `-race`** ([TESTING.md](docs/TESTING.md)) | **25–60 µs** murni / ~25 ms E2E ([BENCHMARK.md](docs/BENCHMARK.md)) | **0 × `500`** pada 512 worker ([STRESS.md](docs/STRESS.md)) | **62 operasi OpenAPI 3.1** ([openapi.yaml](api/openapi/openapi.yaml)) | **32 ADR** ([docs/adr/](docs/adr/)) |
 
 **Backend platform keputusan kredit dalam Go.** Tim risiko membuat versi, menguji, dan menyetujui kebijakan kredit (Risk Acceptance Criteria, scorecard, decision matrix). Sistem Loan Application meminta keputusan `APPROVE` / `REFER` / `REJECT` yang dapat diaudit dari API ini.
 
 Dibangun sebagai **modular monolith** di atas Goravel v1.18 dengan driver HTTP Fiber resmi dan PostgreSQL 18. Proyek dikerjakan per tiket, dan setiap perubahan disertai tes, ADR, dan bukti verifikasi. Semua data sintetis.
 
-> **Status:** Milestone 1 sampai 5, hardening operasional OPS-01 sampai OPS-06, quick wins & polesan portofolio Fase 1 (PR #24), serta production hardening & tuning performa Fase 2 ([ADR 0031](docs/adr/0031-phase-2-hardening-and-performance.md); lihat [CHANGELOG.md](CHANGELOG.md)) selesai. Temuan yang belum dikerjakan, lengkap dengan tingkat keparahan dan pekerjaan yang menutupnya, ada di [BACKLOG.md](docs/BACKLOG.md). Lihat [Roadmap](#roadmap).
+> **Status:** Milestone 1 sampai 5, hardening operasional OPS-01 sampai OPS-06, quick wins & polesan portofolio Fase 1 (PR #24), production hardening & tuning performa Fase 2 (PR #26, [ADR 0031](docs/adr/0031-phase-2-hardening-and-performance.md)), serta fitur pembeda Fase 3 ([ADR 0032](docs/adr/0032-phase-3-differentiator-features.md); lihat [CHANGELOG.md](CHANGELOG.md)) selesai. Temuan yang belum dikerjakan, lengkap dengan tingkat keparahan dan pekerjaan yang menutupnya, ada di [BACKLOG.md](docs/BACKLOG.md). Lihat [Roadmap](#roadmap).
 
 ## Arsitektur & siklus hidup
 
@@ -71,7 +71,8 @@ Graf modul lengkap, urutan middleware, dan batas transaksi ada di [ARCHITECTURE.
 | Area | Di repositori ini |
 |---|---|
 | **Arsitektur** | Modular monolith dengan batas yang ditegakkan: paket `domain` dan `application` tidak mengimpor kode framework, satu skema PostgreSQL per modul, dan satu composition root. [ARCHITECTURE.md](docs/ARCHITECTURE.md) |
-| **Keamanan** | Autentikasi JWT dengan peran dan status akun dibaca ulang setiap request; matriks izin dengan pemisahan tugas yang teruji (pembuat kebijakan dan admin tidak bisa menyetujui) ditambah peran least-privilege `METRICS_SCRAPER`; middleware gagal tertutup; bcrypt dibatasi semaphore (503, bukan macet); parsing anti-XFF spoofing kanan-ke-kiri dan CORS allowlist tertutup secara default; start ditolak bila secret lemah, CORS wildcard, atau koneksi DB tidak terenkripsi di luar local/testing; field kredensial dan header auth disensor di log, dan body tidak dicatat di image rilis. [ADR 0002](docs/adr/0002-authentication-and-rbac.md), [ADR 0003](docs/adr/0003-bounded-password-hashing.md), [ADR 0031](docs/adr/0031-phase-2-hardening-and-performance.md) |
+| **Keamanan** | Autentikasi JWT (`jti` + `token_version`) dengan pencabutan sesi tunggal/semua sesi (`POST /auth/logout`), rotasi refresh token opak + deteksi replay (`POST /auth/refresh`), dan lockout eksponensial per akun; API client `X-API-Key` dengan lookup prefix O(1), isolasi per produk, dan rotasi dual-key zero-downtime; API manajemen user/peran/approval-scope ADMIN dengan penegakan SoD; matriks izin teruji + peran `METRICS_SCRAPER`; middleware gagal tertutup; bcrypt dibatasi semaphore; parsing anti-XFF kanan-ke-kiri dan CORS tertutup secara default; cakupan `audit.events` menyeluruh (login, penolakan `403`, perubahan user/API client/produk/dictionary/draft/approval/publikasi). [ADR 0002](docs/adr/0002-authentication-and-rbac.md), [ADR 0031](docs/adr/0031-phase-2-hardening-and-performance.md), [ADR 0032](docs/adr/0032-phase-3-differentiator-features.md) |
+| **Analitik risiko** | Evaluasi `big.Rat` eksak dengan kode alasan *adverse action* terperingkat deterministik (`SCORE_FACTOR_*`) pada keputusan `REJECT`/`REFER` dari scorecard/matrix, serta *historical portfolio backtesting* read-only (`POST /policy-versions/{id}/backtest`) menggunakan bounded worker pool dan confusion matrix transisi 3×3. [ADR 0032](docs/adr/0032-phase-3-differentiator-features.md) |
 | **Integritas data** | Satu batas transaksi per operasi bisnis (dengan resolusi & kompilasi kebijakan di luar lock DB), persistensi run+trace lewat satu writable CTE, kueri daftar bebas N+1 (`LATERAL`/`ANY($1::uuid[])`), keyset cursor pagination + struktur kesiapan monthly range partitioning, constraint dan trigger database yang mencerminkan aturan domain, serta tes konkurensi dengan `-race`. |
 | **Operasional** | Readiness menjadi `503` saat SIGTERM, server HTTP menyelesaikan request lalu `DBShutdownRunner` menutup pool `*sql.DB` secara bersih; `HEALTHCHECK` di dalam binary; pool dan batas waktu query DB dicek saat start; image runtime distroless (`gcr.io/distroless/static-debian12:nonroot`, `USER 65532:65532`, tanpa shell, log JSON ke stdout) dan `compose.yaml` non-root tanpa `CAP_DAC_OVERRIDE`; CI digest-pinned (`golangci-lint`/`gosec`, coverage gate, black-box security probe) serta rilis GHCR dengan SPDX SBOM + tanda tangan keyless Cosign. [VERIFICATION.md](docs/VERIFICATION.md), [ADR 0031](docs/adr/0031-phase-2-hardening-and-performance.md) |
 | **Observabilitas** | Log JSON terstruktur per jenis (`activity`, `error`, `lifetime`, `query`) dan per modul, dikorelasikan dengan `X-Request-ID`, lengkap dengan waktu SQL dan sensor; gauge heap `runtime/metrics` tanpa STW pause dan statistik pool `sql.DBStats` di `/metrics` untuk `ADMIN` atau `METRICS_SCRAPER`. [ADR 0004](docs/adr/0004-structured-logging.md), [ADR 0024](docs/adr/0024-observability-and-rate-limits.md) |
@@ -84,8 +85,6 @@ Ditulis di sini supaya tidak perlu ditemukan sendiri. Masing-masing adalah satu 
 
 - **Satu instance.** Rate limit, load shedding, dan cache kebijakan terkompilasi berlaku per proses (ADR 0024, SEC-10).
 - **Aplikasi terhubung sebagai pemilik skema**, jadi trigger append-only menahan bug tetapi tidak menahan kredensial yang dicuri (SEC-19).
-- **Sesi tidak bisa diakhiri**: belum ada logout, refresh, atau ganti password; token berlaku sampai kedaluwarsa (`JWT_TTL`, bawaan 60 menit, paling lama 24 jam) (SEC-18). User dan peran dikelola lewat seeder atau SQL, belum lewat API (FEAT-01).
-- **Belum semua perubahan menjadi audit event**: persetujuan dan publikasi sudah; login, penolakan izin, serta perubahan produk, dictionary, dan draft belum (SEC-17).
 - **Hanya data sintetis.** Input pemohon disimpan tanpa retensi atau masking (SEC-01).
 
 ## Mulai cepat

@@ -1,12 +1,12 @@
 openapi: 3.1.0
 info:
   title: RiskForge API
-  version: 0.21.0
+  version: 0.22.0
   summary: Credit decision policy platform (synthetic demo data only).
   description: |
-    Contract for the endpoints implemented so far (RF-001 to RF-026, plus M1 hardening and the M5 validation).
+    Contract for the full RiskForge platform (RF-001 to RF-026, M1/M5 hardening, Phase 2 performance/security hardening, and Phase 3 user/API-client lifecycle, adverse action reason codes, and historical backtesting).
 
-    - All `/api/v1` endpoints except login require `Authorization: Bearer <token>`.
+    - All `/api/v1` endpoints except login and refresh require `Authorization: Bearer <token>` (or `X-API-Key: rfk_...` for scoped API clients on Decision API endpoints).
     - Authorization is permission-based. Each operation lists the required permission
       in `x-required-permission`; when `x-alternative-permissions` is also present, holding
       any one of those permissions grants access too. The role-to-permission matrix lives in
@@ -47,7 +47,11 @@ tags:
   - name: Health
     description: Liveness and readiness probes for the container runtime.
   - name: Auth
-    description: Login and caller identity.
+    description: Login, token refresh rotation, session revocation, and caller identity.
+  - name: Users
+    description: Administrator user lifecycle, role assignment with Segregation of Duties, and approval-scope management (FEAT-01).
+  - name: API Clients
+    description: Scoped machine API clients with per-product isolation and zero-downtime dual-key rotation (SEC-03).
   - name: Products
     description: Credit product catalog (RF-004).
   - name: Dictionary
@@ -227,6 +231,526 @@ paths:
                 permissions: [product:read, dictionary:read, dictionary:write, policy:read, policy:write, policy:simulate, policy:submit]
                 approval_scopes: []
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "408": { $ref: "#/components/responses/RequestTimeout" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/v1/auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Rotate a refresh token for a new token pair
+      description: |
+        Exchanges a valid opaque refresh token for a fresh access token and rotated refresh token
+        (SEC-18). Presenting an already-rotated or revoked refresh token triggers reuse detection
+        and revokes every active session of that user immediately.
+      operationId: refreshToken
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RefreshRequest" }
+            example: { refresh_token: "<refresh_token>" }
+      responses:
+        "200":
+          description: Rotated token pair issued.
+          headers:
+            X-Request-ID: { $ref: "#/components/headers/XRequestID" }
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TokenResponse" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "408": { $ref: "#/components/responses/RequestTimeout" }
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/v1/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke the current session or all sessions
+      description: |
+        Revokes the caller's current access token immediately (backed by PostgreSQL
+        `identity.revoked_tokens`), optionally revokes a supplied `refresh_token`, or revokes
+        every active session of the caller when `all_sessions` is `true` (SEC-18).
+      operationId: logout
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LogoutRequest" }
+            example: { all_sessions: false }
+      responses:
+        "204":
+          description: Session revoked.
+          headers:
+            X-Request-ID: { $ref: "#/components/headers/XRequestID" }
+            Cache-Control:
+              schema: { type: string, const: no-store }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "408": { $ref: "#/components/responses/RequestTimeout" }
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/v1/users:
+    get:
+      tags: [Users]
+      summary: List users
+      operationId: listUsers
+      x-required-permission: user:manage
+      parameters:
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 10000, default: 1 }
+        - name: per_page
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+        - name: active
+          in: query
+          schema: { type: boolean, example: true }
+        - name: role
+          in: query
+          schema: { type: string, enum: [ADMIN, RISK_ANALYST, RISK_APPROVER, AUDITOR, API_CONSUMER, METRICS_SCRAPER], example: RISK_APPROVER }
+        - name: search
+          in: query
+          schema: { type: string, maxLength: 64, example: demo }
+      responses:
+        "200":
+          description: One page of users.
+          headers:
+            X-Request-ID: { $ref: "#/components/headers/XRequestID" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserPage" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "408": { $ref: "#/components/responses/RequestTimeout" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/InternalError" }
+    post:
+      tags: [Users]
+      summary: Create a user
+      description: Provisions a user with roles and optional approval scopes, enforcing Segregation of Duties (FEAT-01).
+      operationId: createUser
+      x-required-permission: user:manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UserCreate" }
+            example:
+              username: risk_approver_new
+              password: "<strong-password-12-chars>"
+              roles: [RISK_APPROVER]
+              approval_scopes: [RISK_LEAD]
+      responses:
+        "201":
+          description: User created.
+          headers:
+            X-Request-ID: { $ref: "#/components/headers/XRequestID" }
+            Location:
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "408": { $ref: "#/components/responses/RequestTimeout" }
+        "409":
+          description: Username already taken or Segregation of Duties conflict (`USERNAME_TAKEN`, `ROLE_SOD_CONFLICT`).
+          headers:
+            X-Request-ID: { $ref: "#/components/headers/XRequestID" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+              example:
+                error: { code: ROLE_SOD_CONFLICT, message: "RISK_ANALYST and RISK_APPROVER cannot be assigned to the same user (maker-checker SoD)" }
+                request_id: 4c8d1f2e3a9b4c5d6e7f8a9b0c1d2e3f
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/v1/users/{user_id}:
+    parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid, example: 2e4ebb31-3fbc-480f-a602-302b6766efa1 }
+    get:
+      tags: [Users]
+      summary: Get one user
+      operationId: getUser
+      x-required-permission: user:manage
+      responses:
+        "200":
+          description: User details without credential hashes.
+          headers:
+            X-Request-ID: { $ref: "#/components/headers/XRequestID" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "408": { $ref: "#/components/responses/RequestTimeout" }
+        "500": { $ref: "#/components/responses/InternalError" }
+    patch:
+      tags: [Users]
+      summary: Update user lifecycle, credentials, or lockout state
+      description: Updates active flag, rotates password, unlocks a locked-out account, or revokes all active sessions. Prevents self-deactivation and last-admin removal.
+      operationId: updateUser
+      x-required-permission: user:manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UserUpdate" }
+            example: { unlock: true, revoke_sessions: false }
+      responses:
+        "200":
+          description: Updated user.
+          headers:
+            X-Request-ID: { $ref: "#/components/headers/XRequestID" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "408": { $ref: "#/components/responses/RequestTimeout" }
+        "409":
+          description: Self-modification or last active ADMIN guard violated (`USER_SELF_MODIFICATION`, `LAST_ADMIN_PROTECTED`).
+          headers:
+            X-Request-ID: { $ref: "#/components/headers/XRequestID" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+              example:
+                error: { code: USER_SELF_MODIFICATION, message: cannot deactivate or remove ADMIN role from your own account }
+                request_id: 4c8d1f2e3a9b4c5d6e7f8a9b0c1d2e3f
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/v1/users/{user_id}/roles:
+    parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid, example: 2e4ebb31-3fbc-480f-a602-302b6766efa1 }
+    put:
+      tags: [Users]
+      summary: Replace user roles
+      description: Replaces a user's roles while enforcing Maker-Checker and Governance Segregation of Duties. Clears approval scopes if no approver role remains.
+      operationId: replaceUserRoles
+      x-required-permission: user:manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [roles]
+              properties:
+                roles:
+                  type: array
+                  minItems: 1
+                  items: { type: string, enum: [ADMIN, RISK_ANALYST, RISK_APPROVER, AUDITOR, API_CONSUMER, METRICS_SCRAPER] }
+            example: { roles: [RISK_APPROVER] }
+      responses:
+        "200":
+          description: Roles updated.
+          headers:
+            X-Request-ID: { $ref: "#/components/headers/XRequestID" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "408": { $ref: "#/components/responses/RequestTimeout" }
+        "409":
+          description: Segregation of Duties conflict, self-demotion, or last active ADMIN guard violated.
+          headers:
+            X-Request-ID: { $ref: "#/components/headers/XRequestID" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+              example:
+                error: { code: ROLE_SOD_CONFLICT, message: "RISK_ANALYST and RISK_APPROVER cannot be assigned to the same user (maker-checker SoD)" }
+                request_id: 4c8d1f2e3a9b4c5d6e7f8a9b0c1d2e3f
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/v1/users/{user_id}/approval-scopes:
+    parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid, example: 2e4ebb31-3fbc-480f-a602-302b6766efa1 }
+    put:
+      tags: [Users]
+      summary: Replace user approval scopes
+      description: Replaces approval scopes held by an approver user (`RISK_LEAD`, `HEAD_OF_RISK`). Non-empty scopes require an approver role.
+      operationId: replaceUserApprovalScopes
+      x-required-permission: user:manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [approval_scopes]
+              properties:
+                approval_scopes:
+                  type: array
+                  items: { type: string, enum: [RISK_LEAD, HEAD_OF_RISK] }
+            example: { approval_scopes: [RISK_LEAD] }
+      responses:
+        "200":
+          description: Approval scopes updated.
+          headers:
+            X-Request-ID: { $ref: "#/components/headers/XRequestID" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "408": { $ref: "#/components/responses/RequestTimeout" }
+        "409":
+          description: User does not hold an approver role (`ROLE_SOD_CONFLICT`).
+          headers:
+            X-Request-ID: { $ref: "#/components/headers/XRequestID" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+              example:
+                error: { code: ROLE_SOD_CONFLICT, message: "approval scopes require an approver role (RISK_APPROVER)" }
+                request_id: 4c8d1f2e3a9b4c5d6e7f8a9b0c1d2e3f
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/v1/api-clients:
+    get:
+      tags: [API Clients]
+      summary: List scoped API clients
+      operationId: listAPIClients
+      x-required-permission: user:manage
+      parameters:
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 10000, default: 1 }
+        - name: per_page
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+        - name: active
+          in: query
+          schema: { type: boolean, example: true }
+      responses:
+        "200":
+          description: One page of API clients (never exposes key hashes or raw keys).
+          headers:
+            X-Request-ID: { $ref: "#/components/headers/XRequestID" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/APIClientPage" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "408": { $ref: "#/components/responses/RequestTimeout" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/InternalError" }
+    post:
+      tags: [API Clients]
+      summary: Create a scoped API client
+      description: "Provisions a scoped API client bound to explicit product codes and returns the raw `api_key` exactly once (`Cache-Control: no-store`)."
+      operationId: createAPIClient
+      x-required-permission: user:manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/APIClientCreate" }
+            example:
+              name: KTA Mobile Origination
+              product_codes: [KTA_DEMO]
+              rate_limit_per_min: 600
+              rate_limit_burst: 50
+      responses:
+        "201":
+          description: API client created with one-time raw `api_key`.
+          headers:
+            X-Request-ID: { $ref: "#/components/headers/XRequestID" }
+            Cache-Control:
+              schema: { type: string, const: no-store }
+            Location:
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/APIClientIssued" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "408": { $ref: "#/components/responses/RequestTimeout" }
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/v1/api-clients/{client_id}:
+    parameters:
+      - name: client_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid, example: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d }
+    get:
+      tags: [API Clients]
+      summary: Get one API client
+      operationId: getAPIClient
+      x-required-permission: user:manage
+      responses:
+        "200":
+          description: API client metadata and product whitelist.
+          headers:
+            X-Request-ID: { $ref: "#/components/headers/XRequestID" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/APIClient" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "408": { $ref: "#/components/responses/RequestTimeout" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/v1/api-clients/{client_id}/products:
+    parameters:
+      - name: client_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid, example: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d }
+    put:
+      tags: [API Clients]
+      summary: Replace API client allowed products
+      operationId: replaceAPIClientProducts
+      x-required-permission: user:manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [product_codes]
+              properties:
+                product_codes:
+                  type: array
+                  minItems: 1
+                  items: { $ref: "#/components/schemas/ProductCode" }
+            example: { product_codes: [KTA_DEMO] }
+      responses:
+        "200":
+          description: Product scope updated.
+          headers:
+            X-Request-ID: { $ref: "#/components/headers/XRequestID" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/APIClient" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "408": { $ref: "#/components/responses/RequestTimeout" }
+        "409":
+          description: API client is revoked (`API_CLIENT_REVOKED`).
+          headers:
+            X-Request-ID: { $ref: "#/components/headers/XRequestID" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+              example:
+                error: { code: API_CLIENT_REVOKED, message: api client has been revoked }
+                request_id: 4c8d1f2e3a9b4c5d6e7f8a9b0c1d2e3f
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/v1/api-clients/{client_id}/rotate-key:
+    parameters:
+      - name: client_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid, example: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d }
+    post:
+      tags: [API Clients]
+      summary: Rotate an API client key with zero-downtime grace period
+      description: Issues a new primary `api_key` and moves the previous primary key to `secondary_key_prefix` for `grace_period_seconds` (default 86400s, max 604800s; 0 invalidates immediately).
+      operationId: rotateAPIClientKey
+      x-required-permission: user:manage
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                grace_period_seconds: { type: integer, minimum: 0, maximum: 604800, default: 86400 }
+            example: { grace_period_seconds: 86400 }
+      responses:
+        "200":
+          description: Rotated key issued once.
+          headers:
+            X-Request-ID: { $ref: "#/components/headers/XRequestID" }
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/APIClientIssued" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "408": { $ref: "#/components/responses/RequestTimeout" }
+        "409":
+          description: API client is revoked (`API_CLIENT_REVOKED`).
+          headers:
+            X-Request-ID: { $ref: "#/components/headers/XRequestID" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+              example:
+                error: { code: API_CLIENT_REVOKED, message: api client has been revoked }
+                request_id: 4c8d1f2e3a9b4c5d6e7f8a9b0c1d2e3f
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/v1/api-clients/{client_id}/revoke:
+    parameters:
+      - name: client_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid, example: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d }
+    post:
+      tags: [API Clients]
+      summary: Revoke an API client
+      description: Disables the API client and invalidates both primary and secondary keys immediately.
+      operationId: revokeAPIClient
+      x-required-permission: user:manage
+      responses:
+        "200":
+          description: API client revoked.
+          headers:
+            X-Request-ID: { $ref: "#/components/headers/XRequestID" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/APIClient" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "408": { $ref: "#/components/responses/RequestTimeout" }
         "500": { $ref: "#/components/responses/InternalError" }
 
@@ -1897,6 +2421,100 @@ paths:
                     - { field: base_version_id, issue: not_in_policy, message: the base must be a version of the same policy }
                 request_id: 1f0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c
         "500": { $ref: "#/components/responses/InternalError" }
+  /api/v1/policy-versions/{version_id}/backtest:
+    parameters:
+      - name: version_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid, example: 8f1e2d3c-4b5a-4c6d-8e9f-0a1b2c3d4e5f }
+    post:
+      tags: [Simulation]
+      summary: Backtest a policy version against historical decisions
+      description: |
+        Replays up to `sample_limit` (default 500, max 2000) historical `decision.runs` through
+        a candidate policy version using a bounded worker pool and compiled policy cache without
+        mutating production tables (FEAT-02). Returns approval-rate deltas and a 3×3 decision
+        transition confusion matrix (`APPROVE`, `REFER`, `REJECT`).
+      operationId: backtestPolicyVersion
+      x-required-permission: policy:simulate
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BacktestRequest" }
+            example: { sample_limit: 500 }
+      responses:
+        "200":
+          description: Backtest summary and confusion matrix (nothing stored).
+          headers:
+            X-Request-ID: { $ref: "#/components/headers/XRequestID" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BacktestResponse" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "408": { $ref: "#/components/responses/RequestTimeout" }
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/v1/decisions:
+    get:
+      tags: [Decisions]
+      summary: List caller-scoped decisions
+      description: |
+        Lists stored decision summaries scoped to the authenticated caller (`API_CONSUMER` or
+        scoped `X-API-Key` API client) and their permitted products. An `AUDITOR` (`audit:read`)
+        sees all decisions. Supports both page/per_page and O(1) keyset `cursor` pagination.
+      operationId: listDecisions
+      x-required-permission: decision:read
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+      parameters:
+        - name: application_id
+          in: query
+          schema: { type: string, example: LOAN-APP-DEMO-0001 }
+        - name: product_code
+          in: query
+          schema: { $ref: "#/components/schemas/ProductCode" }
+        - name: final_decision
+          in: query
+          schema: { type: string, enum: [APPROVE, REFER, REJECT], example: APPROVE }
+        - name: policy_version_id
+          in: query
+          schema: { type: string, format: uuid, example: 8f1e2d3c-4b5a-4c6d-8e9f-0a1b2c3d4e5f }
+        - name: from
+          in: query
+          schema: { type: string, format: date-time, example: "2026-11-01T00:00:00Z" }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time, example: "2026-12-31T23:59:59Z" }
+        - name: cursor
+          in: query
+          schema: { type: string, example: start }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 10000, default: 1 }
+        - name: per_page
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        "200":
+          description: One page of decision summaries.
+          headers:
+            X-Request-ID: { $ref: "#/components/headers/XRequestID" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuditDecisionList" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "408": { $ref: "#/components/responses/RequestTimeout" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
   /api/v1/decisions/evaluate:
     post:
       tags: [Decisions]
@@ -1961,6 +2579,9 @@ paths:
         route, the status, the duration, and the request id.
       operationId: evaluateDecision
       x-required-permission: decision:evaluate
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
       parameters:
         - name: Idempotency-Key
           in: header
@@ -2076,6 +2697,9 @@ paths:
         client's decision is not disclosed.
       operationId: getDecision
       x-required-permission: decision:read
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
       responses:
         "200":
           description: The stored decision.
@@ -2245,6 +2869,11 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+    apiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: Scoped machine API key (`rfk_...`) for Decision API endpoints (SEC-03).
 
   headers:
     XRequestID:
@@ -2276,10 +2905,279 @@ components:
     TokenResponse:
       type: object
       required: [access_token, token_type, expires_in]
+      example:
+        access_token: "<access_token>"
+        refresh_token: "<refresh_token>"
+        token_type: Bearer
+        expires_in: 3600
+        refresh_expires_in: 1209600
       properties:
         access_token: { type: string }
+        refresh_token: { type: string, description: "Opaque refresh token rotated on POST /api/v1/auth/refresh." }
         token_type: { type: string, const: Bearer }
-        expires_in: { type: integer, minimum: 60, maximum: 86400, description: "Lifetime in seconds (JWT_TTL: 1 to 1440 minutes)." }
+        expires_in: { type: integer, minimum: 60, maximum: 86400, description: "Access token lifetime in seconds (JWT_TTL)." }
+        refresh_expires_in: { type: integer, minimum: 60, description: "Refresh token lifetime in seconds (JWT_REFRESH_TTL)." }
+
+    RefreshRequest:
+      type: object
+      additionalProperties: false
+      required: [refresh_token]
+      properties:
+        refresh_token: { type: string, minLength: 1 }
+
+    LogoutRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        refresh_token: { type: string }
+        all_sessions: { type: boolean, default: false }
+
+    User:
+      type: object
+      required: [id, username, active, roles, approval_scopes, failed_login_attempts, locked_until, created_at, updated_at]
+      example:
+        id: 2e4ebb31-3fbc-480f-a602-302b6766efa1
+        username: risk_approver_new
+        active: true
+        roles: [RISK_APPROVER]
+        approval_scopes: [RISK_LEAD]
+        failed_login_attempts: 0
+        locked_until: null
+        created_at: "2026-12-12T10:00:00Z"
+        updated_at: "2026-12-12T10:00:00Z"
+      properties:
+        id: { type: string, format: uuid }
+        username: { type: string }
+        active: { type: boolean }
+        roles:
+          type: array
+          items: { type: string, enum: [ADMIN, RISK_ANALYST, RISK_APPROVER, AUDITOR, API_CONSUMER, METRICS_SCRAPER] }
+        approval_scopes:
+          type: array
+          items: { type: string, enum: [RISK_LEAD, HEAD_OF_RISK] }
+        failed_login_attempts: { type: integer, minimum: 0 }
+        locked_until: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    UserPage:
+      type: object
+      required: [data, meta]
+      example:
+        data:
+          - id: 2e4ebb31-3fbc-480f-a602-302b6766efa1
+            username: risk_approver_new
+            active: true
+            roles: [RISK_APPROVER]
+            approval_scopes: [RISK_LEAD]
+            failed_login_attempts: 0
+            locked_until: null
+            created_at: "2026-12-12T10:00:00Z"
+            updated_at: "2026-12-12T10:00:00Z"
+        meta: { page: 1, per_page: 20, total: 1 }
+      properties:
+        data:
+          type: array
+          items: { $ref: "#/components/schemas/User" }
+        meta: { $ref: "#/components/schemas/PageMeta" }
+
+    UserCreate:
+      type: object
+      additionalProperties: false
+      required: [username, password, roles]
+      properties:
+        username: { type: string, pattern: "^[A-Za-z0-9._-]{3,64}$" }
+        password: { type: string, minLength: 12, maxLength: 72, format: password }
+        active: { type: boolean, default: true }
+        roles:
+          type: array
+          minItems: 1
+          items: { type: string, enum: [ADMIN, RISK_ANALYST, RISK_APPROVER, AUDITOR, API_CONSUMER, METRICS_SCRAPER] }
+        approval_scopes:
+          type: array
+          items: { type: string, enum: [RISK_LEAD, HEAD_OF_RISK] }
+
+    UserUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        active: { type: boolean }
+        password: { type: string, minLength: 12, maxLength: 72, format: password }
+        unlock: { type: boolean }
+        revoke_sessions: { type: boolean }
+
+    APIClient:
+      type: object
+      required: [id, name, active, key_prefix, secondary_key_prefix, secondary_key_expires_at, product_codes, rate_limit_per_min, rate_limit_burst, created_at, updated_at, revoked_at]
+      example:
+        id: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+        name: KTA Mobile Origination
+        active: true
+        key_prefix: rfk_a1b2c3d4
+        secondary_key_prefix: null
+        secondary_key_expires_at: null
+        product_codes: [KTA_DEMO]
+        rate_limit_per_min: 600
+        rate_limit_burst: 50
+        created_at: "2026-12-12T10:00:00Z"
+        updated_at: "2026-12-12T10:00:00Z"
+        revoked_at: null
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 100 }
+        active: { type: boolean }
+        key_prefix: { type: string }
+        secondary_key_prefix: { type: [string, "null"] }
+        secondary_key_expires_at: { type: [string, "null"], format: date-time }
+        product_codes:
+          type: array
+          items: { $ref: "#/components/schemas/ProductCode" }
+        rate_limit_per_min: { type: [integer, "null"], minimum: 1 }
+        rate_limit_burst: { type: [integer, "null"], minimum: 1 }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        revoked_at: { type: [string, "null"], format: date-time }
+
+    APIClientIssued:
+      allOf:
+        - $ref: "#/components/schemas/APIClient"
+        - type: object
+          required: [api_key]
+          properties:
+            api_key: { type: string, description: "Raw API key shown once at issuance or rotation." }
+      example:
+        id: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+        name: KTA Mobile Origination
+        active: true
+        key_prefix: rfk_a1b2c3d4
+        secondary_key_prefix: null
+        secondary_key_expires_at: null
+        product_codes: [KTA_DEMO]
+        rate_limit_per_min: 600
+        rate_limit_burst: 50
+        created_at: "2026-12-12T10:00:00Z"
+        updated_at: "2026-12-12T10:00:00Z"
+        revoked_at: null
+        api_key: "rfk_<one_time_key>"
+
+    APIClientPage:
+      type: object
+      required: [data, meta]
+      example:
+        data:
+          - id: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+            name: KTA Mobile Origination
+            active: true
+            key_prefix: rfk_a1b2c3d4
+            secondary_key_prefix: null
+            secondary_key_expires_at: null
+            product_codes: [KTA_DEMO]
+            rate_limit_per_min: 600
+            rate_limit_burst: 50
+            created_at: "2026-12-12T10:00:00Z"
+            updated_at: "2026-12-12T10:00:00Z"
+            revoked_at: null
+        meta: { page: 1, per_page: 20, total: 1 }
+      properties:
+        data:
+          type: array
+          items: { $ref: "#/components/schemas/APIClient" }
+        meta: { $ref: "#/components/schemas/PageMeta" }
+
+    APIClientCreate:
+      type: object
+      additionalProperties: false
+      required: [name, product_codes]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        product_codes:
+          type: array
+          minItems: 1
+          items: { $ref: "#/components/schemas/ProductCode" }
+        rate_limit_per_min: { type: integer, minimum: 1 }
+        rate_limit_burst: { type: integer, minimum: 1 }
+
+    BacktestRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        product_code: { $ref: "#/components/schemas/ProductCode" }
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        sample_limit: { type: integer, minimum: 1, maximum: 2000, default: 500 }
+
+    BacktestDecisionCounts:
+      type: object
+      required: [approve, refer, reject, approval_rate]
+      properties:
+        approve: { type: integer, minimum: 0 }
+        refer: { type: integer, minimum: 0 }
+        reject: { type: integer, minimum: 0 }
+        approval_rate: { type: number }
+
+    BacktestTransitionRow:
+      type: object
+      required: [APPROVE, REFER, REJECT]
+      properties:
+        APPROVE: { type: integer, minimum: 0 }
+        REFER: { type: integer, minimum: 0 }
+        REJECT: { type: integer, minimum: 0 }
+
+    BacktestResponse:
+      type: object
+      required: [status, stored, policy_version, product_code, sample_count, evaluated_count, skipped_count, changed_count, baseline, candidate, approval_rate_delta, confusion_matrix, duration_ms]
+      example:
+        status: BACKTESTED
+        stored: false
+        policy_version:
+          id: 8f1e2d3c-4b5a-4c6d-8e9f-0a1b2c3d4e5f
+          number: 2
+          status: DRAFT
+          product_code: KTA_DEMO
+          scope: DEFAULT
+          checksum: null
+        product_code: KTA_DEMO
+        sample_count: 100
+        evaluated_count: 100
+        skipped_count: 0
+        changed_count: 12
+        baseline: { approve: 68, refer: 14, reject: 18, approval_rate: 68 }
+        candidate: { approve: 60, refer: 16, reject: 24, approval_rate: 60 }
+        approval_rate_delta: -8
+        confusion_matrix:
+          APPROVE: { APPROVE: 60, REFER: 4, REJECT: 4 }
+          REFER: { APPROVE: 0, REFER: 12, REJECT: 2 }
+          REJECT: { APPROVE: 0, REFER: 0, REJECT: 18 }
+        duration_ms: 14
+      properties:
+        status: { type: string, const: BACKTESTED }
+        stored: { type: boolean, const: false }
+        policy_version:
+          type: object
+          required: [id, number, status, product_code, scope, checksum]
+          properties:
+            id: { type: string, format: uuid }
+            number: { type: integer, minimum: 1 }
+            status: { type: string, enum: [DRAFT, PENDING_APPROVAL, ACTIVE, ARCHIVED, REJECTED] }
+            product_code: { $ref: "#/components/schemas/ProductCode" }
+            scope: { type: string }
+            checksum: { type: [string, "null"] }
+        product_code: { $ref: "#/components/schemas/ProductCode" }
+        sample_count: { type: integer, minimum: 0 }
+        evaluated_count: { type: integer, minimum: 0 }
+        skipped_count: { type: integer, minimum: 0 }
+        changed_count: { type: integer, minimum: 0 }
+        baseline: { $ref: "#/components/schemas/BacktestDecisionCounts" }
+        candidate: { $ref: "#/components/schemas/BacktestDecisionCounts" }
+        approval_rate_delta: { type: number }
+        confusion_matrix:
+          type: object
+          required: [APPROVE, REFER, REJECT]
+          properties:
+            APPROVE: { $ref: "#/components/schemas/BacktestTransitionRow" }
+            REFER: { $ref: "#/components/schemas/BacktestTransitionRow" }
+            REJECT: { $ref: "#/components/schemas/BacktestTransitionRow" }
+        duration_ms: { type: integer, minimum: 0 }
 
     Me:
       type: object
@@ -4149,6 +5047,13 @@ components:
                 - SERVICE_BUSY
                 - RATE_LIMITED
                 - APPROVAL_STATE_CONFLICT
+                - USER_NOT_FOUND
+                - USERNAME_TAKEN
+                - ROLE_SOD_CONFLICT
+                - USER_SELF_MODIFICATION
+                - LAST_ADMIN_PROTECTED
+                - API_CLIENT_NOT_FOUND
+                - API_CLIENT_REVOKED
                 - INTERNAL_ERROR
             message: { type: string }
             details:
@@ -4269,6 +5174,16 @@ components:
           items: { $ref: "#/components/schemas/AuditDecision" }
         meta: { $ref: "#/components/schemas/AuditPageMeta" }
   responses:
+    NotFound:
+      description: The requested resource was not found.
+      headers:
+        X-Request-ID: { $ref: "#/components/headers/XRequestID" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+          example:
+            error: { code: USER_NOT_FOUND, message: resource not found }
+            request_id: 4c8d1f2e3a9b4c5d6e7f8a9b0c1d2e3f
     Unauthenticated:
       description: Missing, malformed, tampered, or expired token, or the user is disabled.
       headers:

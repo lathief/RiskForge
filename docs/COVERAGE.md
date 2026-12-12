@@ -31,6 +31,7 @@ Both count every statement in `app/`, including packages that have no unit test 
 | RF-024 | 57.3% | 90.1% | No application code changed: golden cases, benchmarks, and scripts add tests, not statements, so every package keeps its numbers |
 | RF-025 | 57.2% | 90.0% | `app/support` `AppKeyMissing` (tested) and `app/preflight` (6 statements, its `init` runs only in the server binary and is covered by `scripts/image-check.sh`, not by Go coverage); the new contract tests add no statements |
 | M5 validation | 57.7% | 90.1% | In-flight gate and its client address key (unit tested, the middleware unit figure rose from 8.8% to 23.4%), shared limiter bucket, proxy configuration check, `aggregate_id` check; measured first on the host, then again in Compose on Go 1.26 with the same result |
+| Phase 3 (Items 9–11) | 54.8% | 87.4% | User/role/approval-scope API with SoD, JWT revocation + refresh rotation + per-account lockout, scoped API clients with dual-key rotation & per-product isolation, expanded audit trail, deterministic adverse action reason codes, and historical portfolio backtesting (62 OpenAPI ops, `6976/7981` statements, passes `>= 85%` CI coverage gate) |
 
 ## Unit tests
 | Package | Statements | Covered | Coverage |

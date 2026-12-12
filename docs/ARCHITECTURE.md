@@ -147,8 +147,8 @@ Failures short-circuit with the standard error envelope and the same `request_id
 
 | Concern | Implementation | Reference |
 |---|---|---|
-| Authentication | Goravel JWT guard (HS256), 60-minute tokens, user ID only in the token | ADR 0002 |
-| Authorization | Permission matrix per role; separation of duties tested | ADR 0002, `permission.go` |
+| Authentication | HS256 JWT (`jti` + `ver`, single/all-session revocation, opaque refresh token rotation with reuse detection, per-account lockout) and scoped `X-API-Key` API clients with dual-key zero-downtime rotation | ADR 0002, ADR 0032 |
+| Authorization | Permission matrix per role with Segregation of Duties (user/role/approval-scope API), per-product API client isolation, and `ACCESS_DENIED` audit recording | ADR 0002, ADR 0032, `permission.go` |
 | Password hashing | bcrypt cost 12 behind a semaphore | ADR 0003 |
 | Correlation | `X-Request-ID` echoed or generated, carried into every log type | `middleware/request_id.go` |
 | Structured logs | `activity.log`, `error.log`, `lifetime.log`, `query.log` per module, redacted | ADR 0004, `SYSTEM_DESIGN.md` 15.4 |

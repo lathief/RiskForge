@@ -3,20 +3,20 @@
 [![CI](https://github.com/lathief/RiskForge/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lathief/RiskForge/actions/workflows/ci.yml)
 [![API Docs](https://github.com/lathief/RiskForge/actions/workflows/pages.yml/badge.svg?branch=main)](https://lathief.github.io/RiskForge/)
 ![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)
-![Coverage](https://img.shields.io/badge/Coverage-90.1%25-brightgreen)
+![Coverage](https://img.shields.io/badge/Coverage-87.4%25-brightgreen)
 ![License](https://img.shields.io/badge/License-MIT-blue)
 
 Bahasa Indonesia: [README.id.md](README.id.md) · Interactive API Reference: [Redoc (GitHub Pages)](https://lathief.github.io/RiskForge/).
 
 | Coverage | Automated Tests | Engine Latency | Overload Stress | HTTP Contract | Architecture |
 |---|---|---|---|---|---|
-| **90.1%** combined ([COVERAGE.md](docs/COVERAGE.md)) | **935+ `-race`** tests ([TESTING.md](docs/TESTING.md)) | **25–60 µs** pure / ~25 ms E2E ([BENCHMARK.md](docs/BENCHMARK.md)) | **0 × `500`** at 512 workers ([STRESS.md](docs/STRESS.md)) | **46 OpenAPI 3.1** ops ([openapi.yaml](api/openapi/openapi.yaml)) | **31 ADRs** ([docs/adr/](docs/adr/)) |
+| **87.4%** combined ([COVERAGE.md](docs/COVERAGE.md)) | **950+ `-race`** tests ([TESTING.md](docs/TESTING.md)) | **25–60 µs** pure / ~25 ms E2E ([BENCHMARK.md](docs/BENCHMARK.md)) | **0 × `500`** at 512 workers ([STRESS.md](docs/STRESS.md)) | **62 OpenAPI 3.1** ops ([openapi.yaml](api/openapi/openapi.yaml)) | **32 ADRs** ([docs/adr/](docs/adr/)) |
 
 **A credit decision platform backend in Go**: risk teams version, test, and approve credit policies (Risk Acceptance Criteria, scorecards, decision matrices), and a Loan Application system asks the API for an auditable `APPROVE` / `REFER` / `REJECT`.
 
 Built as a **modular monolith** on Goravel v1.18 with the official Fiber HTTP driver and PostgreSQL 18, developed ticket by ticket with tests, ADRs, and verification evidence for every change. All data is synthetic.
 
-> **Status:** Milestones 1 to 5, operational hardening OPS-01 to OPS-06, Phase 1 quick wins & portfolio polish (PR #24), and Phase 2 production hardening & performance tuning ([ADR 0031](docs/adr/0031-phase-2-hardening-and-performance.md); see [CHANGELOG.md](CHANGELOG.md)) are complete. Open findings, with severity and the work that closes each one, are in [BACKLOG.md](docs/BACKLOG.md). See [Roadmap](#roadmap).
+> **Status:** Milestones 1 to 5, operational hardening OPS-01 to OPS-06, Phase 1 quick wins & portfolio polish (PR #24), Phase 2 production hardening & performance tuning (PR #26, [ADR 0031](docs/adr/0031-phase-2-hardening-and-performance.md)), and Phase 3 differentiator features ([ADR 0032](docs/adr/0032-phase-3-differentiator-features.md); see [CHANGELOG.md](CHANGELOG.md)) are complete. Open findings, with severity and the work that closes each one, are in [BACKLOG.md](docs/BACKLOG.md). See [Roadmap](#roadmap).
 
 ## Architecture & lifecycle
 
@@ -71,7 +71,8 @@ Full module graph, middleware chain, and transaction boundaries: [ARCHITECTURE.m
 | Area | In this repository |
 |---|---|
 | **Architecture** | Modular monolith with enforced boundaries: `domain` and `application` packages import no framework code; one PostgreSQL schema per module; a single composition root. [ARCHITECTURE.md](docs/ARCHITECTURE.md) |
-| **Security** | JWT auth with roles and account status re-read on every request; permission matrix with tested separation of duties (maker cannot approve, admin cannot approve) plus least-privilege `METRICS_SCRAPER` role; fail-closed middleware; bcrypt behind a semaphore (503, not lockup); right-to-left anti-XFF proxy parsing and default-closed CORS allowlist; startup refuses weak secrets, wildcard CORS, and unencrypted DB connections outside local/testing; credential fields and auth headers redacted from logs, and bodies disabled in the release image. [ADR 0002](docs/adr/0002-authentication-and-rbac.md), [ADR 0003](docs/adr/0003-bounded-password-hashing.md), [ADR 0031](docs/adr/0031-phase-2-hardening-and-performance.md) |
+| **Security** | JWT auth (`jti` + `token_version`) with single/all-session revocation (`POST /auth/logout`), opaque refresh token rotation + reuse detection (`POST /auth/refresh`), and per-account exponential lockout; `X-API-Key` scoped machine clients with O(1) prefix lookup, per-product isolation, and dual-key zero-downtime rotation; ADMIN user/role/approval-scope API enforcing Segregation of Duties; permission matrix with tested SoD plus `METRICS_SCRAPER`; fail-closed middleware; bcrypt behind a semaphore; right-to-left anti-XFF parsing and default-closed CORS; full append-only `audit.events` coverage (logins, `403` denials, user/API-client/product/dictionary/draft/approval/publish changes). [ADR 0002](docs/adr/0002-authentication-and-rbac.md), [ADR 0031](docs/adr/0031-phase-2-hardening-and-performance.md), [ADR 0032](docs/adr/0032-phase-3-differentiator-features.md) |
+| **Risk analytics** | Exact `big.Rat` evaluation with deterministic ranked adverse action reason codes (`SCORE_FACTOR_*`) on matrix `REJECT`/`REFER` decisions, plus read-only historical portfolio backtesting (`POST /policy-versions/{id}/backtest`) with bounded worker pools and a 3×3 transition confusion matrix. [ADR 0032](docs/adr/0032-phase-3-differentiator-features.md) |
 | **Data integrity** | One transaction boundary per business operation (with active policy resolution and compilation outside DB locks), writable CTE run+trace persistence, N+1-free `LATERAL`/`ANY($1::uuid[])` reads, keyset cursor pagination + monthly range-partitioning archive readiness, database constraints and triggers mirroring domain rules, concurrency tests under `-race`. |
 | **Operations** | Readiness turns `503` on SIGTERM, HTTP server drains, then `DBShutdownRunner` closes `*sql.DB` cleanly; built-in `HEALTHCHECK`; DB pool/statement timeouts checked at start; distroless runtime image (`gcr.io/distroless/static-debian12:nonroot`, `USER 65532:65532`, zero shell, JSON stdout logs) and non-root `compose.yaml` without `CAP_DAC_OVERRIDE`; digest-pinned CI (`golangci-lint`/`gosec`, coverage gate, black-box security probe) and GHCR release with SPDX SBOM + keyless Cosign signing. [VERIFICATION.md](docs/VERIFICATION.md), [ADR 0031](docs/adr/0031-phase-2-hardening-and-performance.md) |
 | **Observability** | Structured JSON logs per type (`activity`, `error`, `lifetime`, `query`) and per module, correlated by `X-Request-ID`, with SQL timings and redaction; non-STW `runtime/metrics` heap gauge and `sql.DBStats` pool gauges at `/metrics` for `ADMIN` or `METRICS_SCRAPER`. [ADR 0004](docs/adr/0004-structured-logging.md), [ADR 0024](docs/adr/0024-observability-and-rate-limits.md) |
@@ -84,8 +85,6 @@ Stated here so that nobody has to discover them. Each one is a row of [BACKLOG.m
 
 - **One instance.** Rate limits, load shedding, and the compiled policy cache are per process (ADR 0024, SEC-10).
 - **The application connects as the owner of the schemas**, so the append-only triggers stop a bug but not a stolen credential (SEC-19).
-- **Sessions cannot be ended**: no logout, refresh, or password change; a token stays valid until it expires (`JWT_TTL`, 60 minutes by default, at most 24 hours) (SEC-18). Users and roles are managed by the seeder or SQL, not by an API (FEAT-01).
-- **Not every change is an audit event**: approval and publication are; logins, permission denials, and product, dictionary, and draft edits are not yet (SEC-17).
 - **Synthetic data only.** Applicant input is stored without retention or masking (SEC-01).
 
 ## Quick start

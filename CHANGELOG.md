@@ -2,7 +2,25 @@
 
 All notable changes to **RiskForge** are documented in this file.
 
-## [Unreleased] — Phase 2: Production Hardening & Performance Tuning
+## [Unreleased] — Phase 3: High-Impact Differentiator Features
+
+### User, Role & Approval-Scope Management, Session Revocation & Audit Expansion (Item 9 — `FEAT-01`, `SEC-18`, `SEC-17`)
+- **Identity lifecycle & session schema (`database/migrations/20261212000001_add_identity_lifecycle_and_sessions.go`)**: added `token_version`, `tokens_valid_after`, `failed_login_attempts`, and `locked_until` on `identity.users`, plus `identity.revoked_tokens` and `identity.refresh_tokens`.
+- **Session revocation & refresh rotation (`app/http/auth/token.go`, `app/modules/identity/application/auth_service.go`, `app/http/controllers/auth_controller.go`)**: added unique `jti` + `ver` JWT claims checked in a single SQL query (`FindForToken`), `POST /api/v1/auth/logout` (single-session or `all_sessions: true`), and `POST /api/v1/auth/refresh` with opaque SHA-256 refresh token rotation and replay reuse detection.
+- **Anti-enumeration per-account lockout (`config/auth.go`, `app/modules/identity/application/auth_service.go`)**: added configurable exponential backoff lockout (`AUTH_LOCKOUT_THRESHOLD`, `AUTH_LOCKOUT_BASE_SECONDS`, `AUTH_LOCKOUT_MAX_SECONDS`) returning constant-time `401 INVALID_CREDENTIALS` while auditing `AUTH_ACCOUNT_LOCKED`.
+- **ADMIN User API with SoD (`app/modules/identity/domain/sod.go`, `app/modules/identity/application/user_service.go`, `app/http/controllers/user_controller.go`)**: added `GET/POST /api/v1/users`, `GET/PATCH /api/v1/users/{user_id}`, `PUT /api/v1/users/{user_id}/roles`, and `PUT /api/v1/users/{user_id}/approval-scopes` enforcing Maker-Checker/Governance SoD, self-modification, and last-active-ADMIN guards.
+- **Expanded audit events (`audit.events`)**: wired append-only audit recording for authentication events, `403 ACCESS_DENIED` denials (`app/http/middleware/require_permission.go`), user administration, catalog product mutations, dictionary updates, and policy draft edits.
+
+### Scoped API Clients & Per-Product Isolation (Item 10 — `SEC-03`)
+- **API client schema & service (`database/migrations/20261212000002_create_api_clients_tables.go`, `app/modules/identity/domain/api_client.go`, `app/modules/identity/application/api_client_service.go`, `app/http/controllers/api_client_controller.go`)**: added `identity.api_clients` and `identity.api_client_products` with O(1) prefix lookup, SHA-256 constant-time verification, dual active key zero-downtime rotation (`POST /api/v1/api-clients/{client_id}/rotate-key`), revocation, and product whitelist management.
+- **Per-product isolation & client decision history (`app/http/middleware/authenticate.go`, `app/http/controllers/decision_controller.go`, `app/modules/decision/infrastructure/decision_repository.go`)**: added `X-API-Key` authentication, per-product authorization and rate limiting on `POST /api/v1/decisions/evaluate`, and caller-scoped `GET /api/v1/decisions` listing.
+
+### Adverse Action Reason Codes & Historical Backtesting Simulator (Item 11 — `FEAT-02`)
+- **Deterministic adverse action reason codes (`app/modules/policy/domain/evaluate.go`, `testcase.go`)**: extended scorecard/matrix `REJECT` and `REFER` evaluations to rank contributing characteristics with positive point shortfall (`max_bin_points - awarded_points`, tie-broken by lowest awarded points then evaluation order, capped at top 4) as `SCORE_FACTOR_<CHARACTERISTIC_CODE>` reason codes.
+- **Historical portfolio backtesting (`app/modules/simulation/application/backtest.go`, `app/modules/simulation/infrastructure/sample_source.go`, `policy_source.go`, `app/http/controllers/simulation_controller.go`)**: added `POST /api/v1/policy-versions/{version_id}/backtest` replaying up to 2,000 historical `decision.runs` read-only through a bounded worker pool and frozen-version LRU cache, returning approval-rate delta and a 3×3 transition confusion matrix (`APPROVE`, `REFER`, `REJECT`).
+- Documented all Phase 3 decisions in `docs/adr/0032-phase-3-differentiator-features.md` and synchronized `api/openapi/openapi.yaml` (62 operations), Postman collection, `docs/COVERAGE.md`, `docs/ARCHITECTURE.md`, `README.md`, `README.id.md`, and `.env.example`.
+
+## [Phase 2] — 2026-12-12 (PR #26) — Production Hardening & Performance Tuning
 
 ### Performance & Database Tuning (Item 5)
 - **Decoupled `Evaluate` hot path (`app/modules/decision/application/evaluation_service.go`, `app/modules/decision/infrastructure/decision_repository.go`)**: added lock-free fast-path `FindByKey` replay lookup (skipping transactions and policy resolution on replays), moved `ResolveActive` (and cold-cache compilation) outside `WithinTransaction`, and combined `decision.runs` + `decision.rule_traces` inserts into a single writable CTE.
