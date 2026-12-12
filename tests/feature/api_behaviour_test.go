@@ -298,9 +298,12 @@ func (s *ContractBehaviourTestSuite) TestRequiredPermissionMatchesBehaviourForEv
 }
 
 // Every secured operation must declare the permission it needs, so the check above covers
-// the whole protected surface. /auth/me is the only exception: any authenticated caller.
+// the whole protected surface. /auth/me and /auth/logout are for any authenticated caller.
 func (s *ContractBehaviourTestSuite) TestSecuredOperationsDeclarePermission() {
-	exempt := map[string]bool{"GET /api/v1/auth/me": true}
+	exempt := map[string]bool{
+		"GET /api/v1/auth/me":      true,
+		"POST /api/v1/auth/logout": true,
+	}
 	for key, op := range loadOperationDetails(s.T()) {
 		if op.secured && !exempt[key] {
 			s.NotEmpty(op.permission, "%s is secured but has no x-required-permission", key)

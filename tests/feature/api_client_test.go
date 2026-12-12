@@ -16,6 +16,7 @@ func (s *PolicyTestSuite) TestScopedAPIClientIsolationDualKeyRotationAndDecision
 	s.Require().NoError(facades.DB().Statement(
 		`INSERT INTO catalog.products (code, name, status) VALUES ('KTA_OTHER', 'Other product', 'ACTIVE') ON CONFLICT (code) DO NOTHING`))
 	s.T().Cleanup(func() {
+		_ = facades.DB().Statement(`TRUNCATE TABLE audit.events, decision.rule_traces, decision.runs, decision.requests`)
 		_ = facades.DB().Statement(`DELETE FROM identity.api_clients`)
 		_ = facades.DB().Statement(`DELETE FROM identity.users WHERE username LIKE 'svc_client_%'`)
 		_ = facades.DB().Statement(`DELETE FROM catalog.products WHERE code = 'KTA_OTHER'`)
@@ -66,7 +67,7 @@ func (s *PolicyTestSuite) TestScopedAPIClientIsolationDualKeyRotationAndDecision
 	// API client is FORBIDDEN on another product (KTA_OTHER) and on non-decision routes (/api/v1/policies).
 	forbiddenProd, err := s.Http(s.T()).WithHeader("Content-Type", "application/json").
 		WithHeader("X-API-Key", key1).WithHeader("Idempotency-Key", "api-cli-other-1").
-		Post(evaluatePath, strings.NewReader(evaluateBody(`"product_code":"KTA_DEMO"`, `"product_code":"KTA_OTHER"`)))
+		Post(evaluatePath, strings.NewReader(strings.Replace(evaluateBody(), `"product_code":"KTA_DEMO"`, `"product_code":"KTA_OTHER"`, 1)))
 	s.Require().NoError(err)
 	forbiddenProd.AssertForbidden()
 

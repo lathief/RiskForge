@@ -40,9 +40,15 @@ func (s *UserManagementTestSuite) SetupSuite() {
 
 func (s *UserManagementTestSuite) SetupTest() {
 	db := facades.DB()
+	s.Require().NoError(db.Statement(`TRUNCATE TABLE audit.events`))
 	s.Require().NoError(db.Statement(`DELETE FROM identity.users WHERE username LIKE 'phase3_%'`))
 	s.Require().NoError(db.Statement(`UPDATE identity.users SET failed_login_attempts = 0, locked_until = NULL WHERE username LIKE 'demo_%'`))
-	s.Require().NoError(db.Statement(`TRUNCATE TABLE audit.events`))
+}
+
+func (s *UserManagementTestSuite) TearDownSuite() {
+	db := facades.DB()
+	_ = db.Statement(`TRUNCATE TABLE audit.events`)
+	_ = db.Statement(`DELETE FROM identity.users WHERE username LIKE 'phase3_%'`)
 }
 
 func (s *UserManagementTestSuite) req(token string) contractstesting.Request {

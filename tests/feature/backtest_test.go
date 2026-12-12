@@ -12,14 +12,14 @@ func (s *PolicyTestSuite) TestAdverseActionReasonCodesOnMatrixReferAndReject() {
 	// employment_tenure_months=6 (30/100, shortfall 70).
 	referBody := evaluateBody(
 		`"age_years":29`, `"age_years":50`,
-		`"existing_installment":2500000`, `"existing_installment":4800000`,
+		`"existing_installment":"2500000.00"`, `"existing_installment":"4800000.00"`,
 		`"employment_tenure_months":36`, `"employment_tenure_months":6`,
 	)
 	referResp := s.json(s.evaluate("demo_loan_application", referBody).AssertOk())
 	s.Equal("REFER", referResp["final_decision"])
 	s.Equal("B", referResp["risk_grade"])
 	s.Equal([]any{
-		"SCORE_FACTOR_DSR",
+		"SCORE_FACTOR_DSR_BAND",
 		"SCORE_FACTOR_EMPLOYMENT_TENURE",
 		"SCORE_FACTOR_AGE_GROUP",
 	}, referResp["reason_codes"], "matrix REFER must return deterministically ranked adverse action reason codes")
@@ -28,14 +28,14 @@ func (s *PolicyTestSuite) TestAdverseActionReasonCodesOnMatrixReferAndReject() {
 	// age_years=22 (40/85, shortfall 45), dsr=0.60 (0/150, shortfall 150), tenure=6 (30/100, shortfall 70).
 	rejectBody := evaluateBody(
 		`"age_years":29`, `"age_years":22`,
-		`"existing_installment":2500000`, `"existing_installment":7200000`,
+		`"existing_installment":"2500000.00"`, `"existing_installment":"7200000.00"`,
 		`"employment_tenure_months":36`, `"employment_tenure_months":6`,
 	)
 	rejectResp := s.json(s.evaluate("demo_loan_application", rejectBody).AssertOk())
 	s.Equal("REJECT", rejectResp["final_decision"])
 	s.Equal("D", rejectResp["risk_grade"])
 	s.Equal([]any{
-		"SCORE_FACTOR_DSR",
+		"SCORE_FACTOR_DSR_BAND",
 		"SCORE_FACTOR_EMPLOYMENT_TENURE",
 		"SCORE_FACTOR_AGE_GROUP",
 	}, rejectResp["reason_codes"], "matrix REJECT must return deterministically ranked adverse action reason codes")
