@@ -3,6 +3,7 @@ package domain
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -167,15 +168,7 @@ func isDisallowedInExpression(r rune) bool { return r < 0x20 || r == 0x7f }
 
 // Equal reports whether two rule sets are identical, including order.
 func (s RuleSet) Equal(other RuleSet) bool {
-	if len(s) != len(other) {
-		return false
-	}
-	for i := range s {
-		if s[i] != other[i] {
-			return false
-		}
-	}
-	return true
+	return slices.Equal(s, other)
 }
 
 // snapshotRule is the frozen form of a rule.

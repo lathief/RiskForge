@@ -128,7 +128,7 @@ func validateProxy(header, trusted string) error {
 		return nil
 	}
 	for _, r := range header {
-		if !(r == '-' || r >= '0' && r <= '9' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z') {
+		if r != '-' && (r < '0' || r > '9') && (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') {
 			return fmt.Errorf("invalid configuration, http.proxy_header (HTTP_PROXY_HEADER) must be a header name")
 		}
 	}

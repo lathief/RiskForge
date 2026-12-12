@@ -639,10 +639,10 @@ func (s *PolicyTestSuite) TestConcurrentCreatesOfTheSamePolicyYieldExactlyOne() 
 			_, _, err := s.service.Create(context.Background(), "", policydomain.NewPackageInput{ProductCode: "KTA_DEMO"})
 			mu.Lock()
 			defer mu.Unlock()
-			switch {
-			case err == nil:
+			switch err {
+			case nil:
 				created++
-			case err == policyapp.ErrPolicyExists:
+			case policyapp.ErrPolicyExists:
 				conflict++
 			default:
 				other = append(other, err)
@@ -677,11 +677,11 @@ func (s *PolicyTestSuite) TestConcurrentSubmitsFreezeOnce() {
 			v, err := s.service.Submit(context.Background(), "", v1)
 			mu.Lock()
 			defer mu.Unlock()
-			switch {
-			case err == nil:
+			switch err {
+			case nil:
 				frozen++
 				checksum[v.Checksum] = true
-			case err == policyapp.ErrVersionFrozen:
+			case policyapp.ErrVersionFrozen:
 				refused++
 			default:
 				other = append(other, err)

@@ -432,10 +432,10 @@ func (s *DictionaryTestSuite) TestConcurrentCreatesOfSameCodeYieldExactlyOneVari
 			})
 			mu.Lock()
 			defer mu.Unlock()
-			switch {
-			case err == nil:
+			switch err {
+			case nil:
 				created++
-			case err == dictionaryapp.ErrCodeTaken:
+			case dictionaryapp.ErrCodeTaken:
 				conflict++
 			default:
 				other = append(other, err)

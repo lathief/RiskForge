@@ -172,8 +172,8 @@ func NewVariable(in NewInput) (Variable, error) {
 		}
 	}
 	typeOK := false
-	switch {
-	case in.Type == "":
+	switch in.Type {
+	case "":
 		verr.add("type", "required")
 	default:
 		if t, ok := ParseType(in.Type); ok {

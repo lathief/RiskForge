@@ -215,10 +215,10 @@ func (s *ProductTestSuite) TestConcurrentCreatesOfSameCodeYieldExactlyOneProduct
 			_, err := s.service.Create(context.Background(), "RACE_PRODUCT", fmt.Sprintf("worker %d", i), "", nil)
 			mu.Lock()
 			defer mu.Unlock()
-			switch {
-			case err == nil:
+			switch err {
+			case nil:
 				created++
-			case err == catalogapp.ErrCodeTaken:
+			case catalogapp.ErrCodeTaken:
 				conflict++
 			default:
 				other = append(other, err)

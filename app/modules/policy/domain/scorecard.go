@@ -484,7 +484,7 @@ func (s *Scorecard) snapshot() *snapshotScorecard {
 			MissingPoints: c.MissingPoints, Bins: make([]snapshotBin, 0, len(c.Bins)),
 		}
 		for _, b := range c.Bins {
-			sc.Bins = append(sc.Bins, snapshotBin{Order: b.Order, MinValue: b.MinValue, MaxValue: b.MaxValue, Points: b.Points, Label: b.Label})
+			sc.Bins = append(sc.Bins, snapshotBin(b))
 		}
 		out.Characteristics = append(out.Characteristics, sc)
 	}

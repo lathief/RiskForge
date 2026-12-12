@@ -151,7 +151,7 @@ func lines(t *testing.T, b *bytes.Buffer) []map[string]any {
 
 func TestEntriesGoToTheirOwnSinkWithCommonFields(t *testing.T) {
 	l, bufs := newBufferLogger(Config{AppName: "RiskForge", Env: "testing", SlowQuery: 10 * time.Millisecond})
-	ctx := context.WithValue(context.WithValue(context.Background(), RequestIDKey, "req-123"), ModuleKey, "catalog")
+	ctx := context.WithValue(context.WithValue(context.Background(), RequestIDKey, "req-123"), ModuleKey, "catalog") //nolint:staticcheck // SA1029: Goravel http.Context keys are strings
 
 	l.Activity(ActivityEntry{HTTPCode: 503, RequestID: "req-123", Module: "catalog"})
 	l.Error(ctx, "list failed", errors.New("db down"))

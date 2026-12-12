@@ -119,7 +119,7 @@ func (m DecisionMatrix) Covers(rng ScoreRange) bool {
 	if len(m) == 0 {
 		return false
 	}
-	first, last := m[0], m[len(m)-1]
+	first, last := m[0], m[len(m)-1] //nolint:gosec // G602: len(m) > 0 checked above
 	if first.MinScore != nil && mustRat(*first.MinScore).Cmp(mustRat(rng.Min)) > 0 {
 		return false
 	}
@@ -135,7 +135,7 @@ func (m DecisionMatrix) Equal(other DecisionMatrix) bool {
 		return false
 	}
 	for i := range m {
-		a, b := m[i], other[i]
+		a, b := m[i], other[i] //nolint:gosec // G602: len(m) == len(other) checked above
 		if a.Order != b.Order || a.Grade != b.Grade || a.Decision != b.Decision || a.Label != b.Label ||
 			!equalText(a.MinScore, b.MinScore) || !equalText(a.MaxScore, b.MaxScore) {
 			return false
