@@ -10,7 +10,7 @@ What is tested about security, where, and what the M5 validation found. Security
 | HTTP feature tests | `tests/feature` (`hardening_test.go`, `identity_test.go`, `observability_test.go`, `rate_limit_test.go`, `audit_test.go`, `decision_isolation_test.go`, `in_flight_test.go`) | Every route refuses the wrong role and no token; separation of duties; a consumer cannot read another consumer's decision; tokens of a disabled user stop working; security headers on every answer; `429` and `503` with `Retry-After`. |
 | Contract tests | `tests/feature/api_contract*_test.go` | The permission the spec documents is the permission the code enforces, for every operation. |
 | End to end | `scripts/e2e.sh` | The same rules on a real stack, including rate limits and the metrics without application data. |
-| Black-box probe | `scripts/security-check.sh` (checks in `scripts/security/probe.js`) | Hostile input against a running, seeded API (below). |
+| Black-box probe | `scripts/security-check.sh` (checks in `scripts/security/probe.js`, also a required CI `security` job) | Hostile input against a running, seeded API (below). |
 | Stress | `scripts/stress.sh` ([STRESS.md](STRESS.md)) | A password-guessing storm is refused with `429` while health stays fast; one user's flood does not use another's budget. |
 | Dependencies and image | `scripts/vuln-check.sh`, `scripts/image-check.sh` ([CI.md](CI.md)) | Known vulnerabilities against a baseline; the release image runs as non-root, without `.env`, docs, or the contract. |
 
@@ -43,8 +43,8 @@ It prints one line per check and exits 1 when one fails. With `JWT_SECRET` from 
 | The trusted proxy could not be configured, so behind a proxy every client shared one login budget, and a header taken on trust would have been client controlled (review F-01). | Medium | **Fixed**: `HTTP_PROXY_HEADER` and `HTTP_TRUSTED_PROXIES`; startup refuses a header without trusted proxies. |
 | Under overload every request timed out (see [STRESS.md](STRESS.md)), which is a denial of service by volume. | Medium | **Fixed**: load shedding with `HTTP_MAX_IN_FLIGHT`. |
 | Invalid UTF-8 in a JSON body is replaced by U+FFFD by Go's JSON decoder and stored (a product name `bad\xffname` became `bad�name`). | Low | Open: SEC-14. |
-| Login is limited per address only, not per account (review F-05). | Medium | Open: SEC-12. |
-| The metrics scraper needs an ADMIN login (review F-14). | Low | Open: SEC-13. |
+| Login is limited per address only, not per account (review F-05). | Medium | **Mitigated (Phase 3)**: per-account exponential lockout (`AUTH_LOCKOUT_*`, ADR 0032); optional per-username `429` bucket tracked in SEC-12. |
+| The metrics scraper needs an ADMIN login (review F-14). | Low | **Fixed (Phase 2)**: dedicated least-privilege `METRICS_SCRAPER` role (`20261211000002`, ADR 0031, SEC-13). |
 | The CI checkout kept the job token in `.git/config` (review F-12). | Low | **Fixed**: `persist-credentials: false`. |
 
 The final probe run (25 November 2026, host API, see [VERIFICATION.md](VERIFICATION.md)): 124 checks, 0 failed.
@@ -54,4 +54,3 @@ The final probe run (25 November 2026, host API, see [VERIFICATION.md](VERIFICAT
 - No fuzzing of the rule language or the JSON decoders beyond the table tests (ARC and TST rows of [BACKLOG.md](BACKLOG.md)).
 - No TLS: the API listens on plain HTTP behind a proxy that terminates TLS; the release image is not exposed directly.
 - No authenticated scan with a general tool (for example OWASP ZAP); the probe is specific to this API.
-- `security-check.sh` is not a CI gate (TST-11).

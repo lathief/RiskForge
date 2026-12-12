@@ -294,7 +294,7 @@
           "request": {
             "name": "Exchange username and password for an access token",
             "description": {
-              "content": "Unknown user, wrong password, malformed username, and disabled account all return\nthe same 401 body. Password checks share a bounded pool (`HASH_MAX_CONCURRENT`);\nwhen it is saturated the server answers 503 with `Retry-After` instead of queueing.\nThe 200 response is sent with `Cache-Control: no-store`.\n",
+              "content": "Unknown user, wrong password, malformed username, disabled account, and locked-out account\n(per-account exponential lockout) all return the same 401 body. Password checks share a\nbounded pool (`HASH_MAX_CONCURRENT`); when it is saturated the server answers 503 with\n`Retry-After` instead of queueing. The 200 response is sent with `Cache-Control: no-store`.\n",
               "type": "text/plain"
             },
             "url": {
@@ -402,7 +402,7 @@
                   "value": "string"
                 }
               ],
-              "body": "{\n  \"access_token\": \"<access_token>\",\n  \"token_type\": \"Bearer\",\n  \"expires_in\": 3600\n}",
+              "body": "{\n  \"access_token\": \"<access_token>\",\n  \"token_type\": \"Bearer\",\n  \"expires_in\": 3600,\n  \"refresh_token\": \"<refresh_token>\",\n  \"refresh_expires_in\": 1209600\n}",
               "cookie": [],
               "_postman_previewlanguage": "json"
             },
@@ -629,7 +629,7 @@
               "_postman_previewlanguage": "json"
             },
             {
-              "name": "The caller used up the rate limit of this route (token bucket per user, or per client\naddress for login; an IPv6 address counts as its /64 prefix). Retry after the number of\nseconds in `Retry-After`. The limits are set in `config/ratelimit.go` (`RATE_LIMIT_*`).",
+              "name": "The caller used up the rate limit of this route (token bucket per user, per `(client,\nproduct)` for scoped API clients on evaluate, or per client address for login and refresh;\nan IPv6 address counts as its /64 prefix). Retry after the number of seconds in\n`Retry-After`. The limits are set in `config/ratelimit.go` (`RATE_LIMIT_*`).",
               "originalRequest": {
                 "url": {
                   "path": [
@@ -758,7 +758,7 @@
               "_postman_previewlanguage": "json"
             },
             {
-              "name": "The process is saturated: the password hashing capacity (login), or the limit of requests\nin flight (`HTTP_MAX_IN_FLIGHT`, any route except `/health/*`). Retry after the given\nnumber of seconds.",
+              "name": "The process is saturated: the password hashing capacity (login, user creation, or password\nupdate), or the limit of requests in flight (`HTTP_MAX_IN_FLIGHT`, any route except\n`/health/*`). Retry after the given number of seconds.",
               "originalRequest": {
                 "url": {
                   "path": [
@@ -1431,7 +1431,7 @@
               "_postman_previewlanguage": "json"
             },
             {
-              "name": "The caller used up the rate limit of this route (token bucket per user, or per client\naddress for login; an IPv6 address counts as its /64 prefix). Retry after the number of\nseconds in `Retry-After`. The limits are set in `config/ratelimit.go` (`RATE_LIMIT_*`).",
+              "name": "The caller used up the rate limit of this route (token bucket per user, per `(client,\nproduct)` for scoped API clients on evaluate, or per client address for login and refresh;\nan IPv6 address counts as its /64 prefix). Retry after the number of seconds in\n`Retry-After`. The limits are set in `config/ratelimit.go` (`RATE_LIMIT_*`).",
               "originalRequest": {
                 "url": {
                   "path": [
@@ -3283,6 +3283,82 @@
               "body": "{\n  \"error\": {\n    \"code\": \"INTERNAL_ERROR\",\n    \"message\": \"an unexpected error occurred\"\n  },\n  \"request_id\": \"5e4d3c2b1a0f9e8d7c6b5a493827160f\"\n}",
               "cookie": [],
               "_postman_previewlanguage": "json"
+            },
+            {
+              "name": "The process is saturated: the password hashing capacity (login, user creation, or password\nupdate), or the limit of requests in flight (`HTTP_MAX_IN_FLIGHT`, any route except\n`/health/*`). Retry after the given number of seconds.",
+              "originalRequest": {
+                "url": {
+                  "path": [
+                    "api",
+                    "v1",
+                    "users"
+                  ],
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "query": [],
+                  "variable": [],
+                  "raw": "{{baseUrl}}/api/v1/users"
+                },
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "description": {
+                      "content": "Added as a part of security scheme: bearer",
+                      "type": "text/plain"
+                    },
+                    "key": "Authorization",
+                    "value": "Bearer <token>"
+                  }
+                ],
+                "method": "POST",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"username\": \"risk_approver_new\",\n  \"password\": \"<strong-password-12-chars>\",\n  \"roles\": [\n    \"RISK_APPROVER\"\n  ],\n  \"approval_scopes\": [\n    \"RISK_LEAD\"\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "headerFamily": "json",
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "Service Unavailable",
+              "code": 503,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                },
+                {
+                  "disabled": true,
+                  "description": {
+                    "content": "",
+                    "type": "text/plain"
+                  },
+                  "key": "X-Request-ID",
+                  "value": ""
+                },
+                {
+                  "disabled": true,
+                  "description": {
+                    "content": "",
+                    "type": "text/plain"
+                  },
+                  "key": "Retry-After",
+                  "value": "1"
+                }
+              ],
+              "body": "{\n  \"error\": {\n    \"code\": \"SERVICE_BUSY\",\n    \"message\": \"the service is busy, retry shortly\"\n  },\n  \"request_id\": \"6f5e4d3c2b1a0f9e8d7c6b5a49382716\"\n}",
+              "cookie": [],
+              "_postman_previewlanguage": "json"
             }
           ],
           "event": [],
@@ -3539,7 +3615,7 @@
               "_postman_previewlanguage": "json"
             },
             {
-              "name": "The requested resource was not found.",
+              "name": "The requested user was not found.",
               "originalRequest": {
                 "url": {
                   "path": [
@@ -3600,7 +3676,7 @@
                   "value": ""
                 }
               ],
-              "body": "{\n  \"error\": {\n    \"code\": \"USER_NOT_FOUND\",\n    \"message\": \"resource not found\"\n  },\n  \"request_id\": \"4c8d1f2e3a9b4c5d6e7f8a9b0c1d2e3f\"\n}",
+              "body": "{\n  \"error\": {\n    \"code\": \"USER_NOT_FOUND\",\n    \"message\": \"user not found\"\n  },\n  \"request_id\": \"4c8d1f2e3a9b4c5d6e7f8a9b0c1d2e3f\"\n}",
               "cookie": [],
               "_postman_previewlanguage": "json"
             },
@@ -4037,7 +4113,7 @@
               "_postman_previewlanguage": "json"
             },
             {
-              "name": "The requested resource was not found.",
+              "name": "The requested user was not found.",
               "originalRequest": {
                 "url": {
                   "path": [
@@ -4111,7 +4187,7 @@
                   "value": ""
                 }
               ],
-              "body": "{\n  \"error\": {\n    \"code\": \"USER_NOT_FOUND\",\n    \"message\": \"resource not found\"\n  },\n  \"request_id\": \"4c8d1f2e3a9b4c5d6e7f8a9b0c1d2e3f\"\n}",
+              "body": "{\n  \"error\": {\n    \"code\": \"USER_NOT_FOUND\",\n    \"message\": \"user not found\"\n  },\n  \"request_id\": \"4c8d1f2e3a9b4c5d6e7f8a9b0c1d2e3f\"\n}",
               "cookie": [],
               "_postman_previewlanguage": "json"
             },
@@ -4491,6 +4567,94 @@
               "body": "{\n  \"error\": {\n    \"code\": \"INTERNAL_ERROR\",\n    \"message\": \"an unexpected error occurred\"\n  },\n  \"request_id\": \"5e4d3c2b1a0f9e8d7c6b5a493827160f\"\n}",
               "cookie": [],
               "_postman_previewlanguage": "json"
+            },
+            {
+              "name": "The process is saturated: the password hashing capacity (login, user creation, or password\nupdate), or the limit of requests in flight (`HTTP_MAX_IN_FLIGHT`, any route except\n`/health/*`). Retry after the given number of seconds.",
+              "originalRequest": {
+                "url": {
+                  "path": [
+                    "api",
+                    "v1",
+                    "users",
+                    ":user_id"
+                  ],
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "query": [],
+                  "variable": [
+                    {
+                      "disabled": false,
+                      "description": {
+                        "content": "(Required) ",
+                        "type": "text/plain"
+                      },
+                      "type": "any",
+                      "value": "2e4ebb31-3fbc-480f-a602-302b6766efa1",
+                      "key": "user_id"
+                    }
+                  ],
+                  "raw": "{{baseUrl}}/api/v1/users/:user_id"
+                },
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "description": {
+                      "content": "Added as a part of security scheme: bearer",
+                      "type": "text/plain"
+                    },
+                    "key": "Authorization",
+                    "value": "Bearer <token>"
+                  }
+                ],
+                "method": "PATCH",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"unlock\": true,\n  \"revoke_sessions\": false\n}",
+                  "options": {
+                    "raw": {
+                      "headerFamily": "json",
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "Service Unavailable",
+              "code": 503,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                },
+                {
+                  "disabled": true,
+                  "description": {
+                    "content": "",
+                    "type": "text/plain"
+                  },
+                  "key": "X-Request-ID",
+                  "value": ""
+                },
+                {
+                  "disabled": true,
+                  "description": {
+                    "content": "",
+                    "type": "text/plain"
+                  },
+                  "key": "Retry-After",
+                  "value": "1"
+                }
+              ],
+              "body": "{\n  \"error\": {\n    \"code\": \"SERVICE_BUSY\",\n    \"message\": \"the service is busy, retry shortly\"\n  },\n  \"request_id\": \"6f5e4d3c2b1a0f9e8d7c6b5a49382716\"\n}",
+              "cookie": [],
+              "_postman_previewlanguage": "json"
             }
           ],
           "event": [],
@@ -4806,7 +4970,7 @@
               "_postman_previewlanguage": "json"
             },
             {
-              "name": "The requested resource was not found.",
+              "name": "The requested user was not found.",
               "originalRequest": {
                 "url": {
                   "path": [
@@ -4881,7 +5045,7 @@
                   "value": ""
                 }
               ],
-              "body": "{\n  \"error\": {\n    \"code\": \"USER_NOT_FOUND\",\n    \"message\": \"resource not found\"\n  },\n  \"request_id\": \"4c8d1f2e3a9b4c5d6e7f8a9b0c1d2e3f\"\n}",
+              "body": "{\n  \"error\": {\n    \"code\": \"USER_NOT_FOUND\",\n    \"message\": \"user not found\"\n  },\n  \"request_id\": \"4c8d1f2e3a9b4c5d6e7f8a9b0c1d2e3f\"\n}",
               "cookie": [],
               "_postman_previewlanguage": "json"
             },
@@ -5581,7 +5745,7 @@
               "_postman_previewlanguage": "json"
             },
             {
-              "name": "The requested resource was not found.",
+              "name": "The requested user was not found.",
               "originalRequest": {
                 "url": {
                   "path": [
@@ -5656,7 +5820,7 @@
                   "value": ""
                 }
               ],
-              "body": "{\n  \"error\": {\n    \"code\": \"USER_NOT_FOUND\",\n    \"message\": \"resource not found\"\n  },\n  \"request_id\": \"4c8d1f2e3a9b4c5d6e7f8a9b0c1d2e3f\"\n}",
+              "body": "{\n  \"error\": {\n    \"code\": \"USER_NOT_FOUND\",\n    \"message\": \"user not found\"\n  },\n  \"request_id\": \"4c8d1f2e3a9b4c5d6e7f8a9b0c1d2e3f\"\n}",
               "cookie": [],
               "_postman_previewlanguage": "json"
             },
@@ -7387,7 +7551,7 @@
               "_postman_previewlanguage": "json"
             },
             {
-              "name": "The requested resource was not found.",
+              "name": "No API client has this id.",
               "originalRequest": {
                 "url": {
                   "path": [
@@ -7448,7 +7612,7 @@
                   "value": ""
                 }
               ],
-              "body": "{\n  \"error\": {\n    \"code\": \"USER_NOT_FOUND\",\n    \"message\": \"resource not found\"\n  },\n  \"request_id\": \"4c8d1f2e3a9b4c5d6e7f8a9b0c1d2e3f\"\n}",
+              "body": "{\n  \"error\": {\n    \"code\": \"API_CLIENT_NOT_FOUND\",\n    \"message\": \"api client not found\"\n  },\n  \"request_id\": \"4c8d1f2e3a9b4c5d6e7f8a9b0c1d2e3f\"\n}",
               "cookie": [],
               "_postman_previewlanguage": "json"
             },
@@ -7886,7 +8050,7 @@
               "_postman_previewlanguage": "json"
             },
             {
-              "name": "The requested resource was not found.",
+              "name": "No API client has this id.",
               "originalRequest": {
                 "url": {
                   "path": [
@@ -7961,7 +8125,7 @@
                   "value": ""
                 }
               ],
-              "body": "{\n  \"error\": {\n    \"code\": \"USER_NOT_FOUND\",\n    \"message\": \"resource not found\"\n  },\n  \"request_id\": \"4c8d1f2e3a9b4c5d6e7f8a9b0c1d2e3f\"\n}",
+              "body": "{\n  \"error\": {\n    \"code\": \"API_CLIENT_NOT_FOUND\",\n    \"message\": \"api client not found\"\n  },\n  \"request_id\": \"4c8d1f2e3a9b4c5d6e7f8a9b0c1d2e3f\"\n}",
               "cookie": [],
               "_postman_previewlanguage": "json"
             },
@@ -8670,7 +8834,7 @@
               "_postman_previewlanguage": "json"
             },
             {
-              "name": "The requested resource was not found.",
+              "name": "No API client has this id.",
               "originalRequest": {
                 "url": {
                   "path": [
@@ -8745,7 +8909,7 @@
                   "value": ""
                 }
               ],
-              "body": "{\n  \"error\": {\n    \"code\": \"USER_NOT_FOUND\",\n    \"message\": \"resource not found\"\n  },\n  \"request_id\": \"4c8d1f2e3a9b4c5d6e7f8a9b0c1d2e3f\"\n}",
+              "body": "{\n  \"error\": {\n    \"code\": \"API_CLIENT_NOT_FOUND\",\n    \"message\": \"api client not found\"\n  },\n  \"request_id\": \"4c8d1f2e3a9b4c5d6e7f8a9b0c1d2e3f\"\n}",
               "cookie": [],
               "_postman_previewlanguage": "json"
             },
@@ -9393,7 +9557,7 @@
               "_postman_previewlanguage": "json"
             },
             {
-              "name": "The requested resource was not found.",
+              "name": "No API client has this id.",
               "originalRequest": {
                 "url": {
                   "path": [
@@ -9455,7 +9619,7 @@
                   "value": ""
                 }
               ],
-              "body": "{\n  \"error\": {\n    \"code\": \"USER_NOT_FOUND\",\n    \"message\": \"resource not found\"\n  },\n  \"request_id\": \"4c8d1f2e3a9b4c5d6e7f8a9b0c1d2e3f\"\n}",
+              "body": "{\n  \"error\": {\n    \"code\": \"API_CLIENT_NOT_FOUND\",\n    \"message\": \"api client not found\"\n  },\n  \"request_id\": \"4c8d1f2e3a9b4c5d6e7f8a9b0c1d2e3f\"\n}",
               "cookie": [],
               "_postman_previewlanguage": "json"
             },
@@ -23502,7 +23666,7 @@
           "request": {
             "name": "Replace the test cases of a draft",
             "description": {
-              "content": "Replaces the whole list. A test case is an applicant `input` (the same facts the decision\nAPI will take: integers as JSON numbers, decimals as strings, booleans) and the result the\npolicy is expected to give: either a business `DECISION` (with `decision`, optional\n`grade`, and optional `reason_codes`) or an `INPUT_VALIDATION_ERROR`. Cases are `required`\nunless set to false; a version can only be submitted with at least one required case.\n\nEach case is checked now, against the dictionary version the draft is pinned to and the\ndraft's current RAC rules and decision matrix:\ninput keys must be input variables of the dictionary (`unknown_variable`,\n`derived_not_allowed`); `grade` must be a grade of the matrix (`unknown_grade`) and every\nreason code a reason code of a RAC rule (`unknown_reason_code`); and the input is **run\nagainst the data dictionary**: a `DECISION` case needs an input that passes it (the issue\nof the dictionary is reported at `input.<variable>`), and an `INPUT_VALIDATION_ERROR` case\nneeds one that fails it (`validation_error_not_raised`). \"Fails\" includes the preconditions of\nthe derived features (RF-011), such as `monthly_income` greater than zero. Whether the\nexpected decision, grade, and reason codes are what the policy gives is checked when the\ncases are executed by `POST .../validate` and by submit (RF-013), not when they are saved.\n\nReason codes are a set and are returned sorted. Nothing is stored unless every case is\nvalid; every problem is reported with its path. Sending the list the draft already has\nchanges nothing; an empty list removes all cases. Only a DRAFT can change (409\n`POLICY_VERSION_FROZEN`).\n",
+              "content": "Replaces the whole list. A test case is an applicant `input` (the same facts the decision\nAPI will take: integers as JSON numbers, decimals as strings, booleans) and the result the\npolicy is expected to give: either a business `DECISION` (with `decision`, optional\n`grade`, and optional `reason_codes`) or an `INPUT_VALIDATION_ERROR`. Cases are `required`\nunless set to false; a version can only be submitted with at least one required case.\n\nEach case is checked now, against the dictionary version the draft is pinned to and the\ndraft's current RAC rules and decision matrix:\ninput keys must be input variables of the dictionary (`unknown_variable`,\n`derived_not_allowed`); `grade` must be a grade of the matrix (`unknown_grade`) and every\nreason code must match a RAC rule reason code or a scorecard adverse-action code\n(`SCORE_FACTOR_<CHARACTERISTIC_CODE>`, otherwise `unknown_reason_code`); and the input is **run\nagainst the data dictionary**: a `DECISION` case needs an input that passes it (the issue\nof the dictionary is reported at `input.<variable>`), and an `INPUT_VALIDATION_ERROR` case\nneeds one that fails it (`validation_error_not_raised`). \"Fails\" includes the preconditions of\nthe derived features (RF-011), such as `monthly_income` greater than zero. Whether the\nexpected decision, grade, and reason codes are what the policy gives is checked when the\ncases are executed by `POST .../validate` and by submit (RF-013), not when they are saved.\n\nReason codes are a set and are returned sorted. Nothing is stored unless every case is\nvalid; every problem is reported with its path. Sending the list the draft already has\nchanges nothing; an empty list removes all cases. Only a DRAFT can change (409\n`POLICY_VERSION_FROZEN`).\n",
               "type": "text/plain"
             },
             "url": {
@@ -24653,7 +24817,7 @@
               "_postman_previewlanguage": "text"
             },
             {
-              "name": "The caller used up the rate limit of this route (token bucket per user, or per client\naddress for login; an IPv6 address counts as its /64 prefix). Retry after the number of\nseconds in `Retry-After`. The limits are set in `config/ratelimit.go` (`RATE_LIMIT_*`).",
+              "name": "The caller used up the rate limit of this route (token bucket per user, per `(client,\nproduct)` for scoped API clients on evaluate, or per client address for login and refresh;\nan IPv6 address counts as its /64 prefix). Retry after the number of seconds in\n`Retry-After`. The limits are set in `config/ratelimit.go` (`RATE_LIMIT_*`).",
               "originalRequest": {
                 "url": {
                   "path": [
@@ -25319,7 +25483,7 @@
               "_postman_previewlanguage": "json"
             },
             {
-              "name": "The caller used up the rate limit of this route (token bucket per user, or per client\naddress for login; an IPv6 address counts as its /64 prefix). Retry after the number of\nseconds in `Retry-After`. The limits are set in `config/ratelimit.go` (`RATE_LIMIT_*`).",
+              "name": "The caller used up the rate limit of this route (token bucket per user, per `(client,\nproduct)` for scoped API clients on evaluate, or per client address for login and refresh;\nan IPv6 address counts as its /64 prefix). Retry after the number of seconds in\n`Retry-After`. The limits are set in `config/ratelimit.go` (`RATE_LIMIT_*`).",
               "originalRequest": {
                 "url": {
                   "path": [
@@ -26434,7 +26598,7 @@
           "request": {
             "name": "Evaluate a loan application",
             "description": {
-              "content": "Runs a credit decision for one application against the **active policy** of its product\n(SYSTEM_DESIGN.md 10, 13.2 to 13.4). The active version is resolved once at the start of\nthe request, so a publish during the request cannot change the version it uses, and the\nresponse names that version (`policy_version`). The compiled policy comes from an\nin-memory cache keyed by the version id and the checksum of its frozen snapshot (RF-016,\nSYSTEM_DESIGN.md 10.6): every decision still reads which version is active, so a publish\ntakes effect on the next decision, and a retired product or a removed binding is seen at\nonce. The cache changes no request or response.\n\nPipeline: the applicant data is validated and normalized against the data dictionary the\npolicy was written for; the derived features are built (`dsr_ratio` and\n`net_disposable_income`, exact, with the formula version); the RAC rules run in order;\nunless a hard rule rejected the application, the scorecard selects one bin per\ncharacteristic and adds its points, the decision matrix maps the total to a grade and a\ndecision, and the precedence hard RAC `REJECT` > matrix `REJECT` > soft RAC `REFER` >\nmatrix `APPROVE`/`REFER` gives `final_decision`.\n\n**Applicant data.** Integers are JSON numbers, decimals (money, ratios) are **strings**\nsuch as `\"12000000.00\"`; a JSON number for money is refused (`invalid_type`) instead of\nbeing rounded. A decimal has at most 18 integer digits and 32 fraction digits and no\nexponent; anything else is `invalid_type`. A missing or `null` required value, a wrong\ntype, a value outside the\ndictionary range, too many decimals, a key that is not a dictionary variable\n(`unknown_variable`), and a derived value sent by the caller (`derived_not_allowed`) are\nall `422 INPUT_VALIDATION_ERROR`, listed together with paths such as\n`applicant.monthly_income`. Invalid data is an error, never a `REJECT`.\n\n**Errors are not decisions.** `409 POLICY_NOT_ACTIVE` when the product is retired or has\nno active policy (a draft or a pending version is never evaluated); `404\nPRODUCT_NOT_FOUND`; `500 POLICY_CONFIGURATION_ERROR` when the active policy cannot be\nevaluated; `500 EVALUATION_ERROR` for a technical failure while evaluating. None of them\ncarries a decision, and the cause is logged server-side only.\n\n**Stored once per `Idempotency-Key` (RF-015, SYSTEM_DESIGN.md 13.5).** The header is\nrequired. The claim of the key, the evaluation, and the storing of the run and its rule\ntraces happen in one transaction, and the response is sent only after the commit. The\nkey is scoped to the caller (the authenticated user) and tied to a hash of the request:\n- **Same key, same request** (key order and white space do not matter): the stored\n  decision is returned, with the same `decision_id` and `created_at`, and the response\n  header `Idempotent-Replayed: true`. Nothing is evaluated, and the active policy is not\n  consulted, so a replay still works after the policy changed.\n- **Same key, different request:** `409 IDEMPOTENCY_CONFLICT`.\n- **A duplicate that arrives while the first request is still running** waits for it\n  (bounded by the 2 second lock timeout; if it expires, `503 SERVICE_BUSY` with\n  `Retry-After: 1` is returned) and returns its decision. There is never a second run for\n  one key.\n- **No decision, no stored key:** an invalid request, an unknown product, a product with\n  no active policy, or a technical failure rolls back and leaves the key unused, so a\n  corrected retry with the same key is evaluated.\n\nA stored decision keeps the policy version and checksum it was made with, the normalized\ninput, and the full trace, and cannot be changed or deleted. Read it with\n`GET /decisions/{decision_id}`. Any `API_CONSUMER` may evaluate any product;\nper-product authorization needs API clients, which do not exist yet.\nThe request and response bodies of the decision endpoints are never written to the\nactivity log (they hold the applicant's financial data); the log keeps the caller, the\nroute, the status, the duration, and the request id.\n",
+              "content": "Runs a credit decision for one application against the **active policy** of its product\n(SYSTEM_DESIGN.md 10, 13.2 to 13.4). The active version is resolved once at the start of\nthe request, so a publish during the request cannot change the version it uses, and the\nresponse names that version (`policy_version`). The compiled policy comes from an\nin-memory cache keyed by the version id and the checksum of its frozen snapshot (RF-016,\nSYSTEM_DESIGN.md 10.6): every decision still reads which version is active, so a publish\ntakes effect on the next decision, and a retired product or a removed binding is seen at\nonce. The cache changes no request or response.\n\nPipeline: the applicant data is validated and normalized against the data dictionary the\npolicy was written for; the derived features are built (`dsr_ratio` and\n`net_disposable_income`, exact, with the formula version); the RAC rules run in order;\nunless a hard rule rejected the application, the scorecard selects one bin per\ncharacteristic and adds its points, the decision matrix maps the total to a grade and a\ndecision, and the precedence hard RAC `REJECT` > matrix `REJECT` > soft RAC `REFER` >\nmatrix `APPROVE`/`REFER` gives `final_decision`.\n\n**Applicant data.** Integers are JSON numbers, decimals (money, ratios) are **strings**\nsuch as `\"12000000.00\"`; a JSON number for money is refused (`invalid_type`) instead of\nbeing rounded. A decimal has at most 18 integer digits and 32 fraction digits and no\nexponent; anything else is `invalid_type`. A missing or `null` required value, a wrong\ntype, a value outside the\ndictionary range, too many decimals, a key that is not a dictionary variable\n(`unknown_variable`), and a derived value sent by the caller (`derived_not_allowed`) are\nall `422 INPUT_VALIDATION_ERROR`, listed together with paths such as\n`applicant.monthly_income`. Invalid data is an error, never a `REJECT`.\n\n**Errors are not decisions.** `409 POLICY_NOT_ACTIVE` when the product is retired or has\nno active policy (a draft or a pending version is never evaluated); `404\nPRODUCT_NOT_FOUND`; `500 POLICY_CONFIGURATION_ERROR` when the active policy cannot be\nevaluated; `500 EVALUATION_ERROR` for a technical failure while evaluating. None of them\ncarries a decision, and the cause is logged server-side only.\n\n**Stored once per `Idempotency-Key` (RF-015, SYSTEM_DESIGN.md 13.5).** The header is\nrequired. The claim of the key, the evaluation, and the storing of the run and its rule\ntraces happen in one transaction, and the response is sent only after the commit. The\nkey is scoped to the caller (the authenticated user) and tied to a hash of the request:\n- **Same key, same request** (key order and white space do not matter): the stored\n  decision is returned, with the same `decision_id` and `created_at`, and the response\n  header `Idempotent-Replayed: true`. Nothing is evaluated, and the active policy is not\n  consulted, so a replay still works after the policy changed.\n- **Same key, different request:** `409 IDEMPOTENCY_CONFLICT`.\n- **A duplicate that arrives while the first request is still running** waits for it\n  (bounded by the 2 second lock timeout; if it expires, `503 SERVICE_BUSY` with\n  `Retry-After: 1` is returned) and returns its decision. There is never a second run for\n  one key.\n- **No decision, no stored key:** an invalid request, an unknown product, a product with\n  no active policy, or a technical failure rolls back and leaves the key unused, so a\n  corrected retry with the same key is evaluated.\n\nA stored decision keeps the policy version and checksum it was made with, the normalized\ninput, and the full trace, and cannot be changed or deleted. Read it with\n`GET /decisions/{decision_id}` or list caller-scoped runs with `GET /decisions`. JWT\n`API_CONSUMER` users may evaluate any active product; scoped `X-API-Key` API clients are\nrestricted to their configured `product_codes` whitelist (`403 FORBIDDEN`, audited as\n`ACCESS_DENIED`) and subject to per-`(client, product)` rate limits.\nThe request and response bodies of the decision endpoints are never written to the\nactivity log (they hold the applicant's financial data); the log keeps the caller, the\nroute, the status, the duration, and the request id.\n",
               "type": "text/plain"
             },
             "url": {
@@ -27101,7 +27265,7 @@
               "_postman_previewlanguage": "json"
             },
             {
-              "name": "The caller used up the rate limit of this route (token bucket per user, or per client\naddress for login; an IPv6 address counts as its /64 prefix). Retry after the number of\nseconds in `Retry-After`. The limits are set in `config/ratelimit.go` (`RATE_LIMIT_*`).",
+              "name": "The caller used up the rate limit of this route (token bucket per user, per `(client,\nproduct)` for scoped API clients on evaluate, or per client address for login and refresh;\nan IPv6 address counts as its /64 prefix). Retry after the number of seconds in\n`Retry-After`. The limits are set in `config/ratelimit.go` (`RATE_LIMIT_*`).",
               "originalRequest": {
                 "url": {
                   "path": [
@@ -27360,7 +27524,7 @@
           "request": {
             "name": "Read a stored decision",
             "description": {
-              "content": "Returns a decision exactly as `POST /decisions/evaluate` returned it, including its\n`decision_id`, `created_at`, the policy version and checksum it was made with, and the\nfull trace. The API consumer reads the decisions of its **own** requests; an auditor\n(`audit:read`) reads all of them. A decision of another client, an unknown id, and an id\nthat is not a UUID are all `404 DECISION_NOT_FOUND`, so the existence of another\nclient's decision is not disclosed.\n",
+              "content": "Returns a decision exactly as `POST /decisions/evaluate` returned it, including its\n`decision_id`, `created_at`, the policy version and checksum it was made with, and the\nfull trace. The API consumer reads the decisions of its **own** requests (and for scoped\n`X-API-Key` clients, only for permitted products); an auditor (`audit:read`) reads all of\nthem. A decision of another client or unpermitted product, an unknown id, and an id that\nis not a UUID are all `404 DECISION_NOT_FOUND`, so the existence of another client's\ndecision is not disclosed.\n",
               "type": "text/plain"
             },
             "url": {
@@ -28417,7 +28581,7 @@
               "_postman_previewlanguage": "json"
             },
             {
-              "name": "The caller used up the rate limit of this route (token bucket per user, or per client\naddress for login; an IPv6 address counts as its /64 prefix). Retry after the number of\nseconds in `Retry-After`. The limits are set in `config/ratelimit.go` (`RATE_LIMIT_*`).",
+              "name": "The caller used up the rate limit of this route (token bucket per user, per `(client,\nproduct)` for scoped API clients on evaluate, or per client address for login and refresh;\nan IPv6 address counts as its /64 prefix). Retry after the number of seconds in\n`Retry-After`. The limits are set in `config/ratelimit.go` (`RATE_LIMIT_*`).",
               "originalRequest": {
                 "url": {
                   "path": [
@@ -28899,7 +29063,7 @@
               "_postman_previewlanguage": "json"
             },
             {
-              "name": "The requested resource was not found.",
+              "name": "No policy version has this id.",
               "originalRequest": {
                 "url": {
                   "path": [
@@ -28974,7 +29138,7 @@
                   "value": ""
                 }
               ],
-              "body": "{\n  \"error\": {\n    \"code\": \"USER_NOT_FOUND\",\n    \"message\": \"resource not found\"\n  },\n  \"request_id\": \"4c8d1f2e3a9b4c5d6e7f8a9b0c1d2e3f\"\n}",
+              "body": "{\n  \"error\": {\n    \"code\": \"POLICY_VERSION_NOT_FOUND\",\n    \"message\": \"policy version not found\"\n  },\n  \"request_id\": \"9c8b7a6d5e4f3a2b1c0d9e8f7a6b5c4d\"\n}",
               "cookie": [],
               "_postman_previewlanguage": "json"
             },
@@ -29121,7 +29285,7 @@
               "_postman_previewlanguage": "text"
             },
             {
-              "name": "The request is well-formed HTTP but semantically invalid.",
+              "name": "Invalid backtest filter (`INPUT_VALIDATION_ERROR`) or the policy version cannot be compiled/evaluated yet (`POLICY_NOT_EVALUABLE`).",
               "originalRequest": {
                 "url": {
                   "path": [
@@ -29196,12 +29360,12 @@
                   "value": ""
                 }
               ],
-              "body": "{\n  \"error\": {\n    \"code\": \"INPUT_VALIDATION_ERROR\",\n    \"message\": \"invalid product\",\n    \"details\": [\n      {\n        \"field\": \"code\",\n        \"issue\": \"invalid_format\"\n      },\n      {\n        \"field\": \"name\",\n        \"issue\": \"required\"\n      }\n    ]\n  },\n  \"request_id\": \"1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d\"\n}",
+              "body": "{\n  \"error\": {\n    \"code\": \"POLICY_NOT_EVALUABLE\",\n    \"message\": \"the policy version cannot be evaluated as it is; policy configuration error: the policy has no scorecard\"\n  },\n  \"request_id\": \"4c8d1f2e3a9b4c5d6e7f8a9b0c1d2e3f\"\n}",
               "cookie": [],
               "_postman_previewlanguage": "json"
             },
             {
-              "name": "The caller used up the rate limit of this route (token bucket per user, or per client\naddress for login; an IPv6 address counts as its /64 prefix). Retry after the number of\nseconds in `Retry-After`. The limits are set in `config/ratelimit.go` (`RATE_LIMIT_*`).",
+              "name": "The caller used up the rate limit of this route (token bucket per user, per `(client,\nproduct)` for scoped API clients on evaluate, or per client address for login and refresh;\nan IPv6 address counts as its /64 prefix). Retry after the number of seconds in\n`Retry-After`. The limits are set in `config/ratelimit.go` (`RATE_LIMIT_*`).",
               "originalRequest": {
                 "url": {
                   "path": [
@@ -34425,7 +34589,7 @@
               "_postman_previewlanguage": "text"
             },
             {
-              "name": "The caller used up the rate limit of this route (token bucket per user, or per client\naddress for login; an IPv6 address counts as its /64 prefix). Retry after the number of\nseconds in `Retry-After`. The limits are set in `config/ratelimit.go` (`RATE_LIMIT_*`).",
+              "name": "The caller used up the rate limit of this route (token bucket per user, per `(client,\nproduct)` for scoped API clients on evaluate, or per client address for login and refresh;\nan IPv6 address counts as its /64 prefix). Retry after the number of seconds in\n`Retry-After`. The limits are set in `config/ratelimit.go` (`RATE_LIMIT_*`).",
               "originalRequest": {
                 "url": {
                   "path": [
@@ -34584,7 +34748,7 @@
           "request": {
             "name": "Metrics of the process in the Prometheus text format",
             "description": {
-              "content": "Counters, gauges, and histograms of this process (RF-023, SYSTEM_DESIGN.md 15.3), in the\nPrometheus text exposition format 0.0.4. The values are per process and restart at zero\nwhen it restarts. They hold counts and timings only, never an identifier, a user name, or\napplicant data. Only callers with `metrics:read` (`ADMIN` or the least-privilege\n`METRICS_SCRAPER` role) may read them, with a bearer token; configure the scraper with a\n`METRICS_SCRAPER` token.\n\n- `riskforge_http_requests_total{module,code}` and `riskforge_http_request_duration_seconds{module}`:\n  every request, including 401, 403, 404, 408, 422, 429, and 500.\n- `riskforge_decision_requests_total{outcome}` and `riskforge_decision_duration_seconds{outcome}`:\n  `APPROVE`, `REFER`, `REJECT`, `replayed`, and one value per failure (`input_error`,\n  `product_not_found`, `policy_not_active`, `idempotency_conflict`, `busy`, `policy_error`,\n  `evaluation_error`, `error`). A failure is never counted as `REJECT`.\n- `riskforge_approval_actions_total{action}` and `riskforge_policy_publish_total`.\n- `riskforge_policy_cache_{hits,misses,loads,waits}_total` and `riskforge_policy_cache_entries`.\n- `riskforge_rate_limited_total{limiter}` and `riskforge_rate_limiter_table_full_total{limiter}`.\n- `riskforge_requests_shed_total` and `riskforge_http_in_flight`.\n- `riskforge_uptime_seconds`, `riskforge_go_goroutines`, `riskforge_go_heap_alloc_bytes` (via `runtime/metrics` without STW pause).\n- `riskforge_db_pool_{max_open,open,in_use,idle}_connections` and `riskforge_db_pool_{wait_count,wait_duration_seconds,max_idle_closed,max_lifetime_closed}_total`.\n",
+              "content": "Counters, gauges, and histograms of this process (RF-023, SYSTEM_DESIGN.md 15.3), in the\nPrometheus text exposition format 0.0.4. The values are per process and restart at zero\nwhen it restarts. They hold counts and timings only, never an identifier, a user name, or\napplicant data. Only callers with `metrics:read` (`ADMIN` or the least-privilege\n`METRICS_SCRAPER` role) may read them, with a bearer token; configure the scraper with a\n`METRICS_SCRAPER` token.\n\n- `riskforge_http_requests_total{module,code}` and `riskforge_http_request_duration_seconds{module}`:\n  every request, including 401, 403, 404, 408, 422, 429, and 500.\n- `riskforge_decision_requests_total{outcome}` and `riskforge_decision_duration_seconds{outcome}`:\n  `APPROVE`, `REFER`, `REJECT`, `replayed`, and one value per failure (`input_error`,\n  `product_not_found`, `policy_not_active`, `idempotency_conflict`, `busy`, `policy_error`,\n  `evaluation_error`, `unauthenticated`, `forbidden`, `rate_limited`, `error`). A failure is never counted as `REJECT`.\n- `riskforge_approval_actions_total{action}` and `riskforge_policy_publish_total`.\n- `riskforge_policy_cache_{hits,misses,loads,waits}_total` and `riskforge_policy_cache_entries`.\n- `riskforge_rate_limited_total{limiter}` and `riskforge_rate_limiter_table_full_total{limiter}`.\n- `riskforge_requests_shed_total` and `riskforge_http_in_flight`.\n- `riskforge_uptime_seconds`, `riskforge_go_goroutines`, `riskforge_go_heap_alloc_bytes` (via `runtime/metrics` without STW pause).\n- `riskforge_db_pool_{max_open,open,in_use,idle}_connections` and `riskforge_db_pool_{wait_count,wait_duration_seconds,max_idle_closed,max_lifetime_closed}_total`.\n",
               "type": "text/plain"
             },
             "url": {
@@ -34886,7 +35050,7 @@
           "request": {
             "name": "Search the audit event log",
             "description": {
-              "content": "The append-only log of domain events (RF-020, RF-022): who did what to which entity and\nwhen, with identifiers, codes, and checksums only, never applicant data and never the\nfree-text comment of an approver. Newest first by default; `order=asc` lists the\noldest first, which is the order to read a history in. Events of one transaction keep\nthe order in which they were written.\n\n**Approval history of a request:** `aggregate_type=APPROVAL_REQUEST&aggregate_id=<request id>&order=asc`\nreturns `APPROVAL_REQUEST_OPENED`, one `APPROVAL_ACTION_RECORDED` per approval or\nrejection (with the step, the action, and the request status after it), and\n`APPROVAL_REQUEST_CLOSED`. **Publication history of a version:**\n`aggregate_type=POLICY_VERSION&aggregate_id=<version id>` returns\n`POLICY_VERSION_PUBLISHED`. Workflow configuration is `APPROVAL_WORKFLOW_CREATED` and\n`APPROVAL_WORKFLOW_VERSION_CREATED`.\n\n`data` is redacted again when it is read: a value stored under a key such as `password`\nor `api_key` is returned as `[REDACTED]`. The search does not write events.\n\n`from` is inclusive and `to` is exclusive, both RFC 3339. Only an auditor\n(`audit:read`) may search.\n",
+              "content": "The append-only log of domain events (RF-020, RF-022): who did what to which entity and\nwhen, with identifiers, codes, and checksums only, never applicant data and never the\nfree-text comment of an approver. Newest first by default; `order=asc` lists the\noldest first, which is the order to read a history in. Events of one transaction keep\nthe order in which they were written.\n\n**Approval history of a request:** `aggregate_type=APPROVAL_REQUEST&aggregate_id=<request id>&order=asc`\nreturns `APPROVAL_REQUEST_OPENED`, one `APPROVAL_ACTION_RECORDED` per approval or\nrejection (with the step, the action, and the request status after it), and\n`APPROVAL_REQUEST_CLOSED`. **Publication history of a version:**\n`aggregate_type=POLICY_VERSION&aggregate_id=<version id>` returns\n`POLICY_VERSION_PUBLISHED`. Workflow configuration is `APPROVAL_WORKFLOW_CREATED` and\n`APPROVAL_WORKFLOW_VERSION_CREATED`. **Security and configuration audit (Phase 3, SEC-17):**\nalso records `USER` (`AUTH_LOGIN_SUCCEEDED`, `AUTH_LOGIN_FAILED`, `AUTH_ACCOUNT_LOCKED`,\n`AUTH_TOKEN_REFRESHED`, `AUTH_REFRESH_REUSE_DETECTED`, `AUTH_LOGOUT`, `USER_CREATED`,\n`USER_UPDATED`, `USER_ROLES_UPDATED`, `USER_APPROVAL_SCOPES_UPDATED`), `API_CLIENT`\n(`API_CLIENT_CREATED`, `API_CLIENT_PRODUCTS_UPDATED`, `API_CLIENT_KEY_ROTATED`,\n`API_CLIENT_REVOKED`), `ACCESS_CONTROL` and `PRODUCT_SCOPE` (`ACCESS_DENIED`), `PRODUCT`\n(`PRODUCT_CREATED`, `PRODUCT_UPDATED`), `DICTIONARY_VARIABLE`\n(`DICTIONARY_VARIABLE_CREATED`, `DICTIONARY_VARIABLE_UPDATED`), and `POLICY_DRAFT`\n(`POLICY_DRAFT_CREATED`, `POLICY_DRAFT_CLONED`, `POLICY_DRAFT_UPDATED`).\n\n`data` is redacted again when it is read: a value stored under a key such as `password`\nor `api_key` is returned as `[REDACTED]`. The search does not write events.\n\n`from` is inclusive and `to` is exclusive, both RFC 3339. Only an auditor\n(`audit:read`) may search.\n",
               "type": "text/plain"
             },
             "url": {
@@ -36855,7 +37019,7 @@
     "name": "RiskForge API",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
     "description": {
-      "content": "Contract for the full RiskForge platform (RF-001 to RF-026, M1/M5 hardening, Phase 2 performance/security hardening, and Phase 3 user/API-client lifecycle, adverse action reason codes, and historical backtesting).\n\n- All `/api/v1` endpoints except login and refresh require `Authorization: Bearer <token>` (or `X-API-Key: rfk_...` for scoped API clients on Decision API endpoints).\n- Authorization is permission-based. Each operation lists the required permission\n  in `x-required-permission`; when `x-alternative-permissions` is also present, holding\n  any one of those permissions grants access too. The role-to-permission matrix lives in\n  `app/modules/identity/domain/permission.go`.\n- Every response produced by the application carries an `X-Request-ID` header, and JSON\n  error bodies repeat it as `request_id`. `408` and `413` are written by the HTTP driver\n  and may not carry it.\n- Semantic validation errors use HTTP 422 consistently.\n- Request bodies are limited to 64 KiB. Requests are limited to 3 seconds.\n- Rate limits (RF-023): login per client address, `POST /decisions/evaluate` per caller, and\n  `simulate`, `validate`, `diff`, and `review` per caller. A refused request is `429 RATE_LIMITED`\n  with `Retry-After`; an IPv6 client address counts as its /64 prefix. Reads and the other writes\n  have no rate limit.\n- Load shedding (M5 validation): every route except `/health/*` answers `503 SERVICE_BUSY` with\n  `Retry-After: 1` when the process already handles `HTTP_MAX_IN_FLIGHT` requests (default 64;\n  0 switches the limit off). Retry after the given time.\n- Every answer produced by the application carries `Cache-Control: no-store`,\n  `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a\n  `Content-Security-Policy` that allows nothing. `408` and `413` come from the driver and do not.\n- Optional gateway headers `X-App`, `X-Path-Gateway`, `X-Request-From`, `X-Request-User`,\n  `X-Device-ID`, and `X-Request-Tags` are recorded in the server's activity log for tracing.\n  They never affect authorization; `X-Request-User` is informational only.\n- `408 Request Timeout` and `413 Payload Too Large` are written by the HTTP driver, so\n  their body is plain text, not the JSON error envelope. A 408 means the client stopped\n  waiting; the handler may still finish server-side, but its database work uses the\n  request deadline and is cancelled.\n  Unmatched routes (any method) return a JSON `404 ROUTE_NOT_FOUND`.\n",
+      "content": "Contract for the full RiskForge platform (RF-001 to RF-026, M1/M5 hardening, Phase 2 performance/security hardening, and Phase 3 user/API-client lifecycle, adverse action reason codes, and historical backtesting).\n\n- All `/api/v1` endpoints except login and refresh require `Authorization: Bearer <token>` (or `X-API-Key: rfk_...` for scoped API clients, accepted by the shared auth middleware with `API_CONSUMER` permissions on Decision API endpoints and `/api/v1/auth/me`).\n- Authorization is permission-based. Each operation lists the required permission\n  in `x-required-permission`; when `x-alternative-permissions` is also present, holding\n  any one of those permissions grants access too. The role-to-permission matrix lives in\n  `app/modules/identity/domain/permission.go`.\n- Every response produced by the application carries an `X-Request-ID` header, and JSON\n  error bodies repeat it as `request_id`. `408` and `413` are written by the HTTP driver\n  and may not carry it.\n- Semantic validation errors use HTTP 422 consistently.\n- Request bodies are limited to 64 KiB. Requests are limited to 3 seconds.\n- Rate limits (RF-023, Phase 3): `POST /auth/login` and `POST /auth/refresh` share a per-client-address\n  bucket; `POST /decisions/evaluate` is limited per caller (plus per-`(client, product)` budgets for scoped\n  `X-API-Key` API clients); and `simulate`, `backtest`, `validate`, `diff`, and `review` share a per-caller\n  bucket. A refused request is `429 RATE_LIMITED` with `Retry-After`; an IPv6 client address counts as its\n  /64 prefix. Reads and the other writes have no rate limit.\n- Load shedding (M5 validation): every route except `/health/*` answers `503 SERVICE_BUSY` with\n  `Retry-After: 1` when the process already handles `HTTP_MAX_IN_FLIGHT` requests (default 64;\n  0 switches the limit off). Retry after the given time.\n- Every answer produced by the application carries `Cache-Control: no-store`,\n  `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a\n  `Content-Security-Policy` that allows nothing. `408` and `413` come from the driver and do not.\n- Optional gateway headers `X-App`, `X-Path-Gateway`, `X-Request-From`, `X-Request-User`,\n  `X-Device-ID`, and `X-Request-Tags` are recorded in the server's activity log for tracing.\n  They never affect authorization; `X-Request-User` is informational only.\n- `408 Request Timeout` and `413 Payload Too Large` are written by the HTTP driver, so\n  their body is plain text, not the JSON error envelope. A 408 means the client stopped\n  waiting; the handler may still finish server-side, but its database work uses the\n  request deadline and is cancelled.\n  Unmatched routes (any method) return a JSON `404 ROUTE_NOT_FOUND`.\n",
       "type": "text/plain"
     },
     "_postman_id": "4b6e2f0a-9c3d-4e51-8a7b-1f2e3d4c5b6a"

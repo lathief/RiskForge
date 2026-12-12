@@ -2,7 +2,12 @@
 
 All notable changes to **RiskForge** are documented in this file.
 
-## [Unreleased] — Phase 3: High-Impact Differentiator Features
+## [v1.0.0] — 2026-12-12 (PR #27) — Phase 3: High-Impact Differentiator Features & Release
+
+### Release & CI Stabilization
+- **Vulnerability scanner (`scripts/vuln-check.sh`, `docs/CI.md`)**: pinned `govulncheck` to `v1.11.0` for Go 1.26 compiler export data compatibility.
+- **Release provenance workflow (`.github/workflows/release.yml`)**: pinned `sigstore/cosign-installer` to `v4.1.4` (commit SHA) and normalized repository name to lowercase for OCI/SBOM/Cosign references.
+- **Postman smoke suite (`scripts/smoke-postman.sh`, `scripts/postman/smoke-check.js`)**: deferred `POST /api/v1/auth/logout` to the end of the smoke run and added expectations for `/auth/refresh` (`401`), `/auth/logout` (`204`), and `user:manage`-gated `GET` endpoints (`403`) across all 62 operations.
 
 ### User, Role & Approval-Scope Management, Session Revocation & Audit Expansion (Item 9 — `FEAT-01`, `SEC-18`, `SEC-17`)
 - **Identity lifecycle & session schema (`database/migrations/20261212000001_add_identity_lifecycle_and_sessions.go`)**: added `token_version`, `tokens_valid_after`, `failed_login_attempts`, and `locked_until` on `identity.users`, plus `identity.revoked_tokens` and `identity.refresh_tokens`.

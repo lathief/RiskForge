@@ -6,8 +6,8 @@ RiskForge is a **modular monolith**: one Go process (Goravel v1.18 with the offi
 
 ```mermaid
 flowchart TD
-    LoanApp[Loan Application client] -->|"REST + Bearer JWT"| API
-    Staff[Risk analyst / approver / admin / auditor] -->|"REST + Bearer JWT"| API
+    LoanApp[Loan Application client] -->|"REST + Bearer JWT / X-API-Key"| API
+    Staff[Risk analyst / approver / admin / auditor / metrics scraper] -->|"REST + Bearer JWT"| API
     Dev[Developer] -->|"/swagger (local only)"| API
 
     subgraph Process["RiskForge process (Goravel + Fiber driver)"]
@@ -17,8 +17,11 @@ flowchart TD
         API --> CATALOG[catalog module]
         API --> DICTIONARY[dictionary module]
         API --> POLICY[policy module - M2, diff RF-021]
-        API --> ENGINE[decision + ruleengine + simulation - M3, RF-017]
+        API --> ENGINE[decision + ruleengine + simulation - M3, RF-017, backtest FEAT-02]
         API --> APPROVAL[approval module - workflows RF-018, requests RF-019, atomic publish RF-020]
+        API --> AUDIT[audit module - event log RF-020, search RF-022, SEC-17]
+        IDENTITY --> CATALOG
+        IDENTITY --> AUDIT
         POLICY --> CATALOG
         POLICY --> DICTIONARY
         ENGINE --> POLICY
@@ -26,7 +29,7 @@ flowchart TD
         APPROVAL --> POLICY
         APPROVAL --> CATALOG
         APPROVAL --> IDENTITY
-        APPROVAL --> AUDIT[audit module - event log RF-020, search RF-022]
+        APPROVAL --> AUDIT
         PLATFORM[platform: transactions, structured logging, metrics, rate limit, drain]
     end
 
@@ -47,18 +50,18 @@ All modules in the diagram exist; an arrow between modules means a Go import (`r
 
 | Module | Owns | Status | Code |
 |---|---|---|---|
-| `identity` | Users, roles, approval scopes (`user_approval_scopes`), permission matrix, login | Implemented (RF-003, approval scopes in RF-019) | `app/modules/identity` |
+| `identity` | Users, roles (`METRICS_SCRAPER` added in Phase 2), approval scopes (`user_approval_scopes`), permission matrix, JWT login/logout/refresh rotation/lockout (`revoked_tokens`, `refresh_tokens`, `token_version`), ADMIN user/role/scope API with SoD, and scoped `X-API-Key` API clients (`api_clients`, `api_client_products`) | Implemented (RF-003, RF-019, ADR 0031, ADR 0032) | `app/modules/identity` |
 | `catalog` | Credit products (`KTA_DEMO`, ...) | Implemented (RF-004) | `app/modules/catalog` |
 | `dictionary` | Input variables and derived features: typed definitions, append-only versions, one schema version | Implemented (RF-005), with the feature builder `BuildFeatures` for derived values (RF-011) | `app/modules/dictionary` |
 | `policy` | Policy packages and versioned drafts with frozen, checksummed snapshots | Implemented (RF-006), with RAC rules (RF-007), scorecard (RF-008), decision matrix (RF-009), and test cases with full validation (RF-010); the test cases are executed through the decision pipeline, with the evaluator `CompilePolicy` (RF-013) | `app/modules/policy` |
 | `ruleengine` | Pure RAC expression checking (`Analyze`: syntax, allowed subset of the `expr` language, known variables, boolean result) and RAC compilation/evaluation (`CompileRules`, `Evaluate`). Scorecard and decision matrix evaluation live in `app/modules/policy/domain`. | Checking (RF-007) and RAC evaluation (RF-012) implemented | `app/modules/ruleengine` |
-| `decision` | Decision API: resolves the active policy, evaluates an application, returns the decision with its trace | `POST /decisions/evaluate` (RF-014) with durable runs, traces, and idempotency, and `GET /decisions/{id}` (RF-015) implemented, with the compiled policy cache (RF-016) | `app/modules/decision` |
-| `simulation` | Policy simulator: evaluates one applicant against any version with the Decision API's evaluation core (`decision/infrastructure.NewEvaluablePolicy`) and stores nothing. No tables. | `POST /policy-versions/{version_id}/simulate` implemented (RF-017) | `app/modules/simulation` |
+| `decision` | Decision API: resolves the active policy, evaluates an application, enforces per-product API client isolation, returns the decision with its trace, and lists caller-scoped runs | `POST /decisions/evaluate` (RF-014, decoupled hot path & writable CTE in ADR 0031), `GET /decisions` (caller-scoped, ADR 0032), `GET /decisions/{id}` (RF-015), compiled policy cache (RF-016), and `decision.runs_archive` | `app/modules/decision` |
+| `simulation` | Policy simulator and historical portfolio backtesting: evaluates one applicant or up to 2,000 historical `decision.runs` against any version with the Decision API's evaluation core (`decision/infrastructure.NewEvaluablePolicy`) and stores nothing. No owned tables. | `POST /policy-versions/{version_id}/simulate` (RF-017) and `POST /policy-versions/{version_id}/backtest` (bounded worker pool + frozen-version LRU cache, ADR 0032) | `app/modules/simulation` |
 | `approval` | Approval workflow configuration (one workflow per product and policy scope, append-only versions of sequential steps with role, scope, quorum) and approval requests: submit opens a request pinned to the policy checksum and workflow version; the state machine records approver actions on the active step. Calls the policy module through a port. | Workflow configuration (RF-018) and state machine (RF-019) implemented, schema `approval`: `workflow_definitions`, `workflow_versions`, `workflow_steps`, `requests`, `actions`; the last approval publishes the version in the same transaction (RF-020); the review endpoint returns the policy diff (RF-021) | `app/modules/approval` |
-| `audit` | Append-only domain event log (`audit.events`): who, when, action, entity, identifiers only | Event log written in the same transaction as the change: publication (RF-020, `POLICY_VERSION_PUBLISHED`) and workflow configuration (`APPROVAL_WORKFLOW_CREATED`, `APPROVAL_WORKFLOW_VERSION_CREATED`, M4 review), and the approval history (`APPROVAL_REQUEST_OPENED`, `APPROVAL_ACTION_RECORDED`, `APPROVAL_REQUEST_CLOSED`, RF-022); `GET /audit/events` searches it, and `GET /audit/decisions` lists stored decisions through the decision module (RF-022) | `app/modules/audit` |
-| `platform` | Transaction manager, query logging, structured logs, metrics registry (`GET /metrics`), token bucket rate limiter, shutdown drain (`lifecycle`, with `main healthcheck`) | Implemented (metrics and rate limit in RF-023, drain in OPS-03) | `app/platform` |
+| `audit` | Append-only domain event log (`audit.events`, `audit.events_archive`, `audit.ensure_monthly_partition`): who, when, action, entity, identifiers only | Event log covers authentication (`AUTH_*`), `ACCESS_DENIED`, user & API client admin (`USER_*`, `API_CLIENT_*`), catalog/dictionary/policy-draft mutations, approval workflows, approval history, and publication (`SEC-17`, ADR 0032); `GET /audit/events` and `GET /audit/decisions` support keyset `?cursor=` pagination (ADR 0031) | `app/modules/audit` |
+| `platform` | Transaction manager, query logging, structured logs, metrics registry (`GET /metrics` with non-STW `runtime/metrics` and `sql.DBStats`), 64-shard token bucket rate limiter, shutdown drain (`lifecycle`, `DBShutdownRunner`, `main healthcheck`) | Implemented (RF-023, OPS-03, ADR 0031) | `app/platform` |
 
-Each PostgreSQL schema belongs to one module (`identity`, `catalog`, `dictionary`, `policy`, `approval`, `decision`, `audit`), and only that module writes to it. Cross-module calls go through application interfaces, with one exception: some read-only queries join another module's table for display or filtering (`catalog.products` in the policy and approval repositories, the policy tables in the decision history, `identity.users` in the audit search, and the approval triggers that read `policy.policy_versions`).
+Each PostgreSQL schema belongs to one module (`identity`, `catalog`, `dictionary`, `policy`, `approval`, `decision`, `audit`), and only that module writes to it. Cross-module calls go through application interfaces, with one exception: some read-only queries join another module's table for display or filtering (`catalog.products` in the policy and approval repositories, the policy tables in the decision history, `identity.users` in the audit search, `decision.runs` in the simulation backtest sample source, and the approval triggers that read `policy.policy_versions`).
 
 ## Layers and dependency direction
 
@@ -109,7 +112,7 @@ sequenceDiagram
     ACT->>GATE: capture request (redacted)
     GATE->>MOD: place taken (HTTP_MAX_IN_FLIGHT)
     MOD->>AUTHN: label module = catalog
-    AUTHN->>DB: load user, roles and approval scopes (one query)
+    AUTHN->>DB: load user, roles, scopes, token_version & revocation (one query; or verify X-API-Key)
     AUTHN->>PERM: principal attached
     PERM->>CTL: permission granted
     CTL->>SVC: List(ctx.Context(), filter)
@@ -125,14 +128,14 @@ Failures short-circuit with the standard error envelope and the same `request_id
 
 | Where | Result |
 |---|---|
-| No or invalid token | `401 UNAUTHENTICATED` from `Authenticate` (roles are re-read from the database on every request, so a disabled user is rejected immediately). |
+| No, revoked, or invalid token / `X-API-Key` | `401 UNAUTHENTICATED` from `Authenticate` (JWT `token_version`, `identity.revoked_tokens`, active status, and roles are checked in PostgreSQL on every request, so disabled or logged-out callers are rejected immediately). |
 | Missing permission | `403 FORBIDDEN` from `RequirePermission`. Without `Authenticate` in front it fails closed with `401`. |
 | Invalid input | `422 INPUT_VALIDATION_ERROR` with per-field `details`. |
 | Unknown route (any method) | `404 ROUTE_NOT_FOUND` from the fallback handler. |
 | Panic | `500 INTERNAL_ERROR`; `middleware.Recover` writes the stack trace to `error.log` without headers or body. |
 | Login while bcrypt slots are full | `503 SERVICE_BUSY` with `Retry-After` (ADR 0003). |
 | More than `HTTP_MAX_IN_FLIGHT` requests in flight (default 64) | `503 SERVICE_BUSY` with `Retry-After: 1` from `InFlightLimit`, at once, logged and counted in `riskforge_requests_shed_total`; `/health/*` is never refused (ADR 0028). |
-| A rate limit used up (login, evaluate, analysis routes) | `429 RATE_LIMITED` with `Retry-After` from `RateLimit` (ADR 0024). |
+| A rate limit used up (login/refresh, evaluate + per-client/product, analysis routes incl. backtest) | `429 RATE_LIMITED` with `Retry-After` from `RateLimit` (ADR 0024, ADR 0032). |
 | Body over 64 KiB / request over 3 s | `413` / `408` plain text from the Fiber driver. |
 
 ## Transactions and concurrency
@@ -167,9 +170,9 @@ flowchart LR
     host["Host: curl, browser, Postman"] -->|127.0.0.1 only| api
 ```
 
-Every developer, agent, or test run uses its own Compose project name (`rf-dev`, `rf-test-<ticket>`), so networks and database volumes never collide; `compose.yaml` runs as the host `UID:GID` with `cap_drop: [ALL]` and no `CAP_DAC_OVERRIDE`. The release image (`Dockerfile`) is a static binary on `gcr.io/distroless/static-debian12:nonroot` (`USER 65532:65532`) with no shell or OS package manager, streaming both structured and framework logs as JSON to `stdout` (`LOG_FILES=false`), without `.env`, docs assets, or the API spec. At shutdown, `DrainRunner` (`-100`) flips `/health/ready` to `503`, the HTTP server (`0`) finishes in-flight requests, and `DBShutdownRunner` (`+50`) closes the `*sql.DB` pool cleanly ([ADR 0031](adr/0031-phase-2-hardening-and-performance.md)).
+Every developer, agent, or test run uses its own Compose project name (`rf-dev`, `rf-test-<ticket>`), so networks and database volumes never collide; `compose.yaml` runs as the host `UID:GID` with `cap_drop: [ALL]` and no `CAP_DAC_OVERRIDE`. The release image (`Dockerfile`) is a static binary on `gcr.io/distroless/static-debian12` (`USER 65532:65532`, matching distroless `nonroot`) with no shell or OS package manager, streaming both structured and framework logs as JSON to `stdout` (`LOG_FILES=false`), without `.env`, docs assets, or the API spec. At shutdown, `DrainRunner` (`-100`) flips `/health/ready` to `503`, the HTTP server (`0`) finishes in-flight requests, and `DBShutdownRunner` (`+50`) closes the `*sql.DB` pool cleanly ([ADR 0031](adr/0031-phase-2-hardening-and-performance.md)).
 ## From a change to a verified release
-Every check is a script (plus `golangci-lint` with `.golangci.yml`), and the CI workflow and your machine run the same gates (`./scripts/ci.sh`, [CI.md](CI.md)). Each gate that needs a database creates its own Compose project and removes only that project. Tagged releases (`v*.*.*`) publish the distroless image to GHCR with an SPDX SBOM and keyless Cosign signature (`.github/workflows/release.yml`).
+Every check is a script (plus `golangci-lint` with `.golangci.yml`). Locally, `./scripts/ci.sh` runs the core script gates (`docs`, `contract`, `migrations`, `tests`, `e2e`, `image`, `vuln`, plus optional `vulnimage`), while `lint`, `coverage` (`./scripts/coverage.sh --min-coverage 85`), and `security` (`./scripts/security-check.sh`) can be run individually alongside them ([CI.md](CI.md)). Each gate that needs a database creates its own Compose project and removes only that project. Tagged releases (`v*.*.*`) publish the distroless image to GHCR with an SPDX SBOM and keyless Cosign signature (`.github/workflows/release.yml`).
 ```mermaid
 flowchart LR
     Change[Commit on a ticket branch] --> Docs[docs-check + actionlint]

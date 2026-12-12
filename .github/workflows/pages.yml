@@ -2,7 +2,7 @@
 #
 # Builds a self-contained Redoc HTML page from api/openapi/openapi.yaml and publishes it
 # together with the raw OpenAPI 3.1 contract so recruiters and reviewers can browse all
-# 46 endpoints without starting Docker.
+# 62 endpoints without starting Docker.
 name: API Docs (GitHub Pages)
 
 on:

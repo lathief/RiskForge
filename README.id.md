@@ -38,7 +38,7 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    Clients[Sistem Loan Application / Tim Risiko] -->|"REST + Bearer JWT"| HTTP[Lapisan HTTP Goravel + Fiber]
+    Clients[Sistem Loan Application / Tim Risiko] -->|"REST + Bearer JWT / X-API-Key"| HTTP[Lapisan HTTP Goravel + Fiber]
     subgraph Monolith["RiskForge Modular Monolith (1 proses Go)"]
         HTTP --> ID[identity]
         HTTP --> CAT[catalog]
@@ -46,7 +46,8 @@ flowchart TD
         HTTP --> POL[policy]
         HTTP --> ENG[decision + ruleengine + simulation]
         HTTP --> APP[approval]
-        APP --> AUD[audit]
+        HTTP --> AUD[audit]
+        ID & CAT & DICT & POL & APP --> AUD
         PLAT[platform: tx · logging · metrics · ratelimit · drain]
     end
     ID & CAT & DICT & POL & ENG & APP & AUD --> PLAT
@@ -74,7 +75,7 @@ Graf modul lengkap, urutan middleware, dan batas transaksi ada di [ARCHITECTURE.
 | **Keamanan** | Autentikasi JWT (`jti` + `token_version`) dengan pencabutan sesi tunggal/semua sesi (`POST /auth/logout`), rotasi refresh token opak + deteksi replay (`POST /auth/refresh`), dan lockout eksponensial per akun; API client `X-API-Key` dengan lookup prefix O(1), isolasi per produk, dan rotasi dual-key zero-downtime; API manajemen user/peran/approval-scope ADMIN dengan penegakan SoD; matriks izin teruji + peran `METRICS_SCRAPER`; middleware gagal tertutup; bcrypt dibatasi semaphore; parsing anti-XFF kanan-ke-kiri dan CORS tertutup secara default; cakupan `audit.events` menyeluruh (login, penolakan `403`, perubahan user/API client/produk/dictionary/draft/approval/publikasi). [ADR 0002](docs/adr/0002-authentication-and-rbac.md), [ADR 0031](docs/adr/0031-phase-2-hardening-and-performance.md), [ADR 0032](docs/adr/0032-phase-3-differentiator-features.md) |
 | **Analitik risiko** | Evaluasi `big.Rat` eksak dengan kode alasan *adverse action* terperingkat deterministik (`SCORE_FACTOR_*`) pada keputusan `REJECT`/`REFER` dari scorecard/matrix, serta *historical portfolio backtesting* read-only (`POST /policy-versions/{id}/backtest`) menggunakan bounded worker pool dan confusion matrix transisi 3×3. [ADR 0032](docs/adr/0032-phase-3-differentiator-features.md) |
 | **Integritas data** | Satu batas transaksi per operasi bisnis (dengan resolusi & kompilasi kebijakan di luar lock DB), persistensi run+trace lewat satu writable CTE, kueri daftar bebas N+1 (`LATERAL`/`ANY($1::uuid[])`), keyset cursor pagination + struktur kesiapan monthly range partitioning, constraint dan trigger database yang mencerminkan aturan domain, serta tes konkurensi dengan `-race`. |
-| **Operasional** | Readiness menjadi `503` saat SIGTERM, server HTTP menyelesaikan request lalu `DBShutdownRunner` menutup pool `*sql.DB` secara bersih; `HEALTHCHECK` di dalam binary; pool dan batas waktu query DB dicek saat start; image runtime distroless (`gcr.io/distroless/static-debian12:nonroot`, `USER 65532:65532`, tanpa shell, log JSON ke stdout) dan `compose.yaml` non-root tanpa `CAP_DAC_OVERRIDE`; CI digest-pinned (`golangci-lint`/`gosec`, coverage gate, black-box security probe) serta rilis GHCR dengan SPDX SBOM + tanda tangan keyless Cosign. [VERIFICATION.md](docs/VERIFICATION.md), [ADR 0031](docs/adr/0031-phase-2-hardening-and-performance.md) |
+| **Operasional** | Readiness menjadi `503` saat SIGTERM, server HTTP menyelesaikan request lalu `DBShutdownRunner` menutup pool `*sql.DB` secara bersih; `HEALTHCHECK` di dalam binary; pool dan batas waktu query DB dicek saat start; image runtime distroless (`gcr.io/distroless/static-debian12`, `USER 65532:65532`, tanpa shell, log JSON ke stdout) dan `compose.yaml` non-root tanpa `CAP_DAC_OVERRIDE`; CI digest-pinned (`golangci-lint`/`gosec`, coverage gate, black-box security probe) serta rilis GHCR dengan SPDX SBOM + tanda tangan keyless Cosign. [VERIFICATION.md](docs/VERIFICATION.md), [ADR 0031](docs/adr/0031-phase-2-hardening-and-performance.md) |
 | **Observabilitas** | Log JSON terstruktur per jenis (`activity`, `error`, `lifetime`, `query`) dan per modul, dikorelasikan dengan `X-Request-ID`, lengkap dengan waktu SQL dan sensor; gauge heap `runtime/metrics` tanpa STW pause dan statistik pool `sql.DBStats` di `/metrics` untuk `ADMIN` atau `METRICS_SCRAPER`. [ADR 0004](docs/adr/0004-structured-logging.md), [ADR 0024](docs/adr/0024-observability-and-rate-limits.md) |
 | **Kontrak API** | OpenAPI 3.1 sebagai satu-satunya sumber. Swagger UI (hanya lokal). Koleksi Postman dibuat secara deterministik dengan toolchain yang dipin. Tes membuktikan route, spec, dan koleksi selaras, dan kode yang berjalan menegakkan auth dan izin sesuai spec. [ADR 0005](docs/adr/0005-swagger-ui-and-generated-postman.md) |
 | **Proses rekayasa** | Lingkungan Docker Compose sekali pakai untuk setiap run tes (tanpa Go atau PostgreSQL di host), architecture decision record, dan [log verifikasi](docs/VERIFICATION.md) berisi apa yang dijalankan untuk menerima tiap tiket. |
@@ -138,7 +139,7 @@ Cuplikan output dari eksekusi nyata (output 12 langkah lengkap ada di [DEMO.md](
 | Baseline performa | `./scripts/benchmark.sh` | [BENCHMARK.md](docs/BENCHMARK.md) |
 | Uji stres (overload, database dijeda, pemulihan, soak, badai login) | `./scripts/stress.sh` | [STRESS.md](docs/STRESS.md) |
 | Uji keamanan black-box (124 pemeriksaan) | `./scripts/security-check.sh --project rf-live-sec` | [SECURITY_TESTING.md](docs/SECURITY_TESTING.md) |
-| Semua gerbang CI di mesin sendiri | `./scripts/ci.sh` | [CI.md](docs/CI.md) |
+| Gerbang skrip CI inti di mesin sendiri (lihat [CI.md](docs/CI.md) untuk `lint`, `coverage`, `security`) | `./scripts/ci.sh` | [CI.md](docs/CI.md) |
 
 ## Teknologi
 
@@ -146,16 +147,17 @@ Go 1.26 · Goravel v1.18 · Fiber (lewat `goravel/fiber`) · PostgreSQL 18 · JW
 
 ## API
 
-46 operasi. Jelajahi [Referensi API Redoc interaktif](https://lathief.github.io/RiskForge/) (diterbitkan otomatis oleh `.github/workflows/pages.yml`), periksa kontrak tunggal di [api/openapi/openapi.yaml](api/openapi/openapi.yaml), salin contoh `curl` nyata di [API_EXAMPLES.md](docs/API_EXAMPLES.md), atau impor koleksi Postman hasil generate di [api/postman/](api/postman/).
+62 operasi. Jelajahi [Referensi API Redoc interaktif](https://lathief.github.io/RiskForge/) (diterbitkan otomatis oleh `.github/workflows/pages.yml`), periksa kontrak tunggal di [api/openapi/openapi.yaml](api/openapi/openapi.yaml), salin contoh `curl` nyata di [API_EXAMPLES.md](docs/API_EXAMPLES.md), atau impor koleksi Postman hasil generate di [api/postman/](api/postman/).
 
 | Area | Path | Siapa |
 |---|---|---|
-| Health dan metrics | `/health/live`, `/health/ready`, `/metrics` | Publik; `/metrics` hanya admin |
-| Auth | `/api/v1/auth/login`, `/api/v1/auth/me` | Publik; semua user terautentikasi |
+| Health dan metrics | `/health/live`, `/health/ready`, `/metrics` | Publik; `/metrics`: `ADMIN` atau `METRICS_SCRAPER` |
+| Auth | `/api/v1/auth/login`, `/api/v1/auth/refresh`, `/api/v1/auth/logout`, `/api/v1/auth/me` | `login` dan `refresh` publik; `logout` dan `me` semua pemanggil terautentikasi |
+| User dan API client | `/api/v1/users` (dengan `roles`, `approval-scopes`), `/api/v1/api-clients` (dengan `products`, `rotate-key`, `revoke`) | `ADMIN` (`user:manage`) |
 | Katalog dan dictionary | `/api/v1/products`, `/api/v1/dictionary/variables` | Baca: admin, analyst, approver, auditor; tulis: admin (produk), admin dan analyst (dictionary) |
-| Konfigurasi kebijakan | `/api/v1/policies`, `/api/v1/policy-versions/{id}` dengan `rac-rules`, `scorecard`, `decision-matrix`, `test-cases`, `validate`, `simulate`, `diff`, `submit` | Analyst menulis dan submit; approver dan auditor membaca |
+| Konfigurasi kebijakan | `/api/v1/policies`, `/api/v1/policy-versions/{id}` dengan `rac-rules`, `scorecard`, `decision-matrix`, `test-cases`, `validate`, `simulate`, `backtest`, `diff`, `submit` | Analyst menulis, simulasi, backtest, dan submit; approver dan auditor membaca |
 | Persetujuan | `/api/v1/approval-workflows`, `/api/v1/approval-requests` dengan `review` dan `actions` | Admin mengatur workflow; approver bertindak pada tahap aktif |
-| Keputusan | `/api/v1/decisions/evaluate`, `/api/v1/decisions/{id}` | API consumer mengevaluasi dan membaca miliknya; auditor membaca semua |
+| Keputusan | `/api/v1/decisions/evaluate`, `/api/v1/decisions`, `/api/v1/decisions/{id}` | API consumer / client `X-API-Key` terlingkup mengevaluasi dan membaca produk yang diizinkan; auditor membaca semua |
 | Audit | `/api/v1/audit/events`, `/api/v1/audit/decisions` | Auditor |
 
 Setiap route kecuali `/health/*` dapat menjawab `503 SERVICE_BUSY` dengan `Retry-After: 1` bila proses sudah menangani `HTTP_MAX_IN_FLIGHT` request (bawaan 64).
@@ -195,7 +197,10 @@ Proyek ini dikembangkan dengan bantuan AI coding assistant, di bawah aturan `SYS
 | M4 Tata kelola | Simulator, persetujuan bertingkat, publikasi atomik, diff dan review kebijakan | Selesai (RF-017 sampai RF-021, PR #8 dan #9) |
 | M5 Hardening | Pencarian audit, metrics, rate limit, CI/CD, benchmark, demo, uji stres dan keamanan | Selesai (RF-022 sampai RF-026 dan validasi milestone, PR #10) |
 | OPS Operasional | Pengaturan dan TLS database, rotasi log, drain saat shutdown dan healthcheck, pemanggil dalam satu query, scan mingguan dan identitas build, perbaikan OpenSSL | Selesai (OPS-01 sampai OPS-06, PR #17) |
-| Berikutnya | Role database runtime, audit event lengkap, maker-checker lebih ketat, sesi, API client, manajemen user | Direncanakan; lihat [BACKLOG.md](docs/BACKLOG.md) |
+| Fase 1 Polesan | Perbaikan error-mapping approval, pencabutan provider tak terpakai, upgrade README & Mermaid, GitHub Pages Redoc, healthcheck Compose, tag milestone | Selesai (PR #24, PR #25) |
+| Fase 2 Hardening & Performa | Dekopel `Evaluate`, batching `LATERAL`/`ANY`, composite index + keyset cursor + partisi arsip, single AST parse, `InFlight` lock-free, `runtime/metrics` + `sql.DBStats`, sharded rate limiter, `DBShutdownRunner`, anti-XFF/CORS lockdown, `METRICS_SCRAPER`, image distroless, CI hardening & rilis GHCR/SBOM/Cosign | Selesai (PR #26, [ADR 0031](docs/adr/0031-phase-2-hardening-and-performance.md)) |
+| Fase 3 Fitur Pembeda (`v1.0.0`) | API user/peran/approval-scope dengan SoD, pencabutan JWT/rotasi refresh/lockout, perluasan audit log, API client `X-API-Key` terlingkup, kode alasan adverse action `SCORE_FACTOR_*`, historical portfolio backtesting | Selesai (PR #27, [ADR 0032](docs/adr/0032-phase-3-differentiator-features.md)) |
+| Berikutnya | Role database runtime, retensi/masking, shared state multi-instance, fuzz target Go native, uji restore | Direncanakan; lihat [BACKLOG.md](docs/BACKLOG.md) |
 
 Rincian per tiket ada di `SYSTEM_DESIGN.md` bagian 18; batasan yang ditemukan di tiap milestone ada di [M2_NOTES.md](docs/M2_NOTES.md) sampai [M5_NOTES.md](docs/M5_NOTES.md).
 

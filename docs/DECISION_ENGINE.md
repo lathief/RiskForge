@@ -156,7 +156,7 @@ hard RAC REJECT  >  matrix REJECT  >  soft RAC REFER  >  matrix APPROVE / REFER
 | Matrix | The row that contains the total gives the grade and a decision. |
 | Precedence | `domain.Precedence`: hard RAC `REJECT` > matrix `REJECT` > soft RAC `REFER` > matrix `APPROVE`/`REFER`. |
 
-Failures are errors, never `REJECT`. A fact the scorecard needs that is missing or not a number is a `ScoringError` (`EVALUATION_ERROR`). A value that no bin or matrix row contains, a null with no `missing_points`, or a policy that does not compile wraps `ErrPolicyConfiguration` (`POLICY_CONFIGURATION_ERROR`). Matrix rows carry no reason code, so a matrix `REJECT` or `REFER` has an empty `ReasonCodes`; the grade, score, and matrix row in the result explain it.
+Failures are errors, never `REJECT`. A fact the scorecard needs that is missing or not a number is a `ScoringError` (`EVALUATION_ERROR`). A value that no bin or matrix row contains, a null with no `missing_points`, or a policy that does not compile wraps `ErrPolicyConfiguration` (`POLICY_CONFIGURATION_ERROR`). On scorecard/matrix `REJECT` or `REFER` outcomes, `Evaluate` deterministically appends up to 4 ranked adverse-action reason codes (`SCORE_FACTOR_<UPPER_CHARACTERISTIC_CODE>`) for characteristics with positive point shortfall (`max_bin_points - awarded_points`, tie-broken by lowest awarded points then characteristic order; Phase 3, ADR 0032).
 
 **Golden tests.** `POST .../validate` and submit run every stored test case through this pipeline (`domain.RunTestCases`), using the same input validation and feature builder as a real request:
 
@@ -241,13 +241,13 @@ A PostgreSQL failure, parser error, timeout, or bug is an error response, never 
 
 ## Idempotency and persistence
 
-- The key is scoped to `(client_id, idempotency_key)` (today the calling user), and the request payload hash is stored with it.
+- The key is scoped to `(client_id, idempotency_key)` (the calling JWT user or scoped `X-API-Key` API client's backing `client_id`), and the request payload hash is stored with it.
 - Same key + same payload: the stored decision is returned without re-evaluating.
 - Same key + different payload: `409 IDEMPOTENCY_CONFLICT`.
 - A duplicate arriving while the first is in flight waits briefly or gets a retriable conflict. There are never two runs for one key.
 - The run, result, and trace commit in one transaction, and the response is sent only after the commit.
 
-**Implemented (RF-015).** `POST /decisions/evaluate` requires the `Idempotency-Key` header. In one transaction it claims the key (an `INSERT ... ON CONFLICT DO NOTHING` on the unique `(client_id, idempotency_key)`), resolves the active policy, evaluates, and stores the run and one trace row per evaluated rule in `decision.requests`, `decision.runs`, and `decision.rule_traces`. The tables are append-only, and a run carries the policy version and checksum that made it, plus the normalized input.
+**Implemented (RF-015, tuned in Phase 2 / ADR 0031).** `POST /decisions/evaluate` requires the `Idempotency-Key` header. First, a lock-free `FindByKey` lookup returns any committed replay immediately without opening a transaction or resolving the policy. On a new key, the active policy is resolved (and compiled on cache miss) **outside** `WithinTransaction`, then one transaction claims `(client_id, idempotency_key)` via `INSERT ... ON CONFLICT DO NOTHING`, evaluates in memory, and persists the run and its rule traces in a single writable CTE across `decision.requests`, `decision.runs`, and `decision.rule_traces` (with `decision.runs_archive` ready for monthly range-partitioned archiving). The tables are append-only, and a run carries the policy version and checksum that made it, plus the normalized input.
 
 | Request | Result |
 |---|---|
@@ -257,7 +257,7 @@ A PostgreSQL failure, parser error, timeout, or bug is an error response, never 
 | Duplicate while the first is still running | Waits for the first for at most 2 seconds (`lock_timeout` on the claim) and returns its decision; after that the answer is `503 SERVICE_BUSY` with `Retry-After: 1`, nothing is stored, and a retry with the same key returns the stored decision. Never a second run |
 | Any request that gives no decision (422, 404, 409, 500) | Rolled back with its key. The key stays free, so a corrected retry is evaluated |
 
-The key belongs to the calling user (there are no API clients yet). `GET /decisions/{decision_id}` returns a stored decision as it was returned: the consumer reads its own and an auditor reads all; another client's decision is `404 DECISION_NOT_FOUND`, and a role without `decision:read` gets `403 FORBIDDEN`. Details: ADR 0016 and [M3_NOTES.md](M3_NOTES.md).
+The key belongs to the calling JWT user or scoped `X-API-Key` API client (`identity.api_clients` + `identity.api_client_products`, ADR 0032; each API client is backed by a dedicated non-login `API_CONSUMER` user row and restricted to its configured `product_codes`). `GET /decisions` lists the caller's stored decisions (scoped by `client_id` and allowed products) and `GET /decisions/{decision_id}` returns a single stored decision: the consumer reads its own (within permitted products) and an auditor reads all; another client's or unpermitted product's decision is `404 DECISION_NOT_FOUND`, and a role without `decision:read` gets `403 FORBIDDEN`. Details: ADR 0016, ADR 0032, and [M3_NOTES.md](M3_NOTES.md).
 
 ## Compiled policy cache
 

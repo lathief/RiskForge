@@ -38,7 +38,7 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    Clients[Loan Application / Risk Staff] -->|"REST + Bearer JWT"| HTTP[Goravel + Fiber HTTP Layer]
+    Clients[Loan Application / Risk Staff] -->|"REST + Bearer JWT / X-API-Key"| HTTP[Goravel + Fiber HTTP Layer]
     subgraph Monolith["RiskForge Modular Monolith (1 Go process)"]
         HTTP --> ID[identity]
         HTTP --> CAT[catalog]
@@ -46,7 +46,8 @@ flowchart TD
         HTTP --> POL[policy]
         HTTP --> ENG[decision + ruleengine + simulation]
         HTTP --> APP[approval]
-        APP --> AUD[audit]
+        HTTP --> AUD[audit]
+        ID & CAT & DICT & POL & APP --> AUD
         PLAT[platform: tx · logging · metrics · ratelimit · drain]
     end
     ID & CAT & DICT & POL & ENG & APP & AUD --> PLAT
@@ -74,7 +75,7 @@ Full module graph, middleware chain, and transaction boundaries: [ARCHITECTURE.m
 | **Security** | JWT auth (`jti` + `token_version`) with single/all-session revocation (`POST /auth/logout`), opaque refresh token rotation + reuse detection (`POST /auth/refresh`), and per-account exponential lockout; `X-API-Key` scoped machine clients with O(1) prefix lookup, per-product isolation, and dual-key zero-downtime rotation; ADMIN user/role/approval-scope API enforcing Segregation of Duties; permission matrix with tested SoD plus `METRICS_SCRAPER`; fail-closed middleware; bcrypt behind a semaphore; right-to-left anti-XFF parsing and default-closed CORS; full append-only `audit.events` coverage (logins, `403` denials, user/API-client/product/dictionary/draft/approval/publish changes). [ADR 0002](docs/adr/0002-authentication-and-rbac.md), [ADR 0031](docs/adr/0031-phase-2-hardening-and-performance.md), [ADR 0032](docs/adr/0032-phase-3-differentiator-features.md) |
 | **Risk analytics** | Exact `big.Rat` evaluation with deterministic ranked adverse action reason codes (`SCORE_FACTOR_*`) on matrix `REJECT`/`REFER` decisions, plus read-only historical portfolio backtesting (`POST /policy-versions/{id}/backtest`) with bounded worker pools and a 3×3 transition confusion matrix. [ADR 0032](docs/adr/0032-phase-3-differentiator-features.md) |
 | **Data integrity** | One transaction boundary per business operation (with active policy resolution and compilation outside DB locks), writable CTE run+trace persistence, N+1-free `LATERAL`/`ANY($1::uuid[])` reads, keyset cursor pagination + monthly range-partitioning archive readiness, database constraints and triggers mirroring domain rules, concurrency tests under `-race`. |
-| **Operations** | Readiness turns `503` on SIGTERM, HTTP server drains, then `DBShutdownRunner` closes `*sql.DB` cleanly; built-in `HEALTHCHECK`; DB pool/statement timeouts checked at start; distroless runtime image (`gcr.io/distroless/static-debian12:nonroot`, `USER 65532:65532`, zero shell, JSON stdout logs) and non-root `compose.yaml` without `CAP_DAC_OVERRIDE`; digest-pinned CI (`golangci-lint`/`gosec`, coverage gate, black-box security probe) and GHCR release with SPDX SBOM + keyless Cosign signing. [VERIFICATION.md](docs/VERIFICATION.md), [ADR 0031](docs/adr/0031-phase-2-hardening-and-performance.md) |
+| **Operations** | Readiness turns `503` on SIGTERM, HTTP server drains, then `DBShutdownRunner` closes `*sql.DB` cleanly; built-in `HEALTHCHECK`; DB pool/statement timeouts checked at start; distroless runtime image (`gcr.io/distroless/static-debian12`, `USER 65532:65532`, zero shell, JSON stdout logs) and non-root `compose.yaml` without `CAP_DAC_OVERRIDE`; digest-pinned CI (`golangci-lint`/`gosec`, coverage gate, black-box security probe) and GHCR release with SPDX SBOM + keyless Cosign signing. [VERIFICATION.md](docs/VERIFICATION.md), [ADR 0031](docs/adr/0031-phase-2-hardening-and-performance.md) |
 | **Observability** | Structured JSON logs per type (`activity`, `error`, `lifetime`, `query`) and per module, correlated by `X-Request-ID`, with SQL timings and redaction; non-STW `runtime/metrics` heap gauge and `sql.DBStats` pool gauges at `/metrics` for `ADMIN` or `METRICS_SCRAPER`. [ADR 0004](docs/adr/0004-structured-logging.md), [ADR 0024](docs/adr/0024-observability-and-rate-limits.md) |
 | **API contract** | OpenAPI 3.1 as the single source; Swagger UI (local only); a Postman collection generated deterministically with a pinned, offline toolchain; tests prove routes, spec, and collection agree, and that the running code enforces the spec's auth and permissions. [ADR 0005](docs/adr/0005-swagger-ui-and-generated-postman.md) |
 | **Engineering process** | Disposable Docker Compose environments per test run (no Go or PostgreSQL on the host), architecture decision records, and a [verification log](docs/VERIFICATION.md) of what was run to accept each ticket. |
@@ -138,7 +139,7 @@ Excerpt from a real run ([DEMO.md](docs/DEMO.md) has the full 12-step output):
 | Performance baseline | `./scripts/benchmark.sh` | [BENCHMARK.md](docs/BENCHMARK.md) |
 | Stress (overload, paused database, recovery, soak, login storm) | `./scripts/stress.sh` | [STRESS.md](docs/STRESS.md) |
 | Black-box security probe (124 checks) | `./scripts/security-check.sh --project rf-live-sec` | [SECURITY_TESTING.md](docs/SECURITY_TESTING.md) |
-| Every CI gate on your machine | `./scripts/ci.sh` | [CI.md](docs/CI.md) |
+| Core CI script gates on your machine (see [CI.md](docs/CI.md) for `lint`, `coverage`, `security`) | `./scripts/ci.sh` | [CI.md](docs/CI.md) |
 
 ## Tech stack
 
@@ -146,16 +147,17 @@ Go 1.26 · Goravel v1.18 · Fiber (via `goravel/fiber`) · PostgreSQL 18 · JWT 
 
 ## API
 
-46 operations. Browse the [interactive Redoc API Reference](https://lathief.github.io/RiskForge/) (published from `.github/workflows/pages.yml`), inspect the single-source contract in [api/openapi/openapi.yaml](api/openapi/openapi.yaml), copy real `curl` examples from [API_EXAMPLES.md](docs/API_EXAMPLES.md), or import the generated Postman collection in [api/postman/](api/postman/).
+62 operations. Browse the [interactive Redoc API Reference](https://lathief.github.io/RiskForge/) (published from `.github/workflows/pages.yml`), inspect the single-source contract in [api/openapi/openapi.yaml](api/openapi/openapi.yaml), copy real `curl` examples from [API_EXAMPLES.md](docs/API_EXAMPLES.md), or import the generated Postman collection in [api/postman/](api/postman/).
 
 | Area | Paths | Who |
 |---|---|---|
-| Health and metrics | `/health/live`, `/health/ready`, `/metrics` | Public; `/metrics` admin only |
-| Auth | `/api/v1/auth/login`, `/api/v1/auth/me` | Public; any authenticated user |
+| Health and metrics | `/health/live`, `/health/ready`, `/metrics` | Public; `/metrics`: `ADMIN` or `METRICS_SCRAPER` |
+| Auth | `/api/v1/auth/login`, `/api/v1/auth/refresh`, `/api/v1/auth/logout`, `/api/v1/auth/me` | `login` and `refresh` public; `logout` and `me` any authenticated caller |
+| Users and API clients | `/api/v1/users` (with `roles`, `approval-scopes`), `/api/v1/api-clients` (with `products`, `rotate-key`, `revoke`) | `ADMIN` (`user:manage`) |
 | Catalog and dictionary | `/api/v1/products`, `/api/v1/dictionary/variables` | Read: admin, analyst, approver, auditor; write: admin (products), admin and analyst (dictionary) |
-| Policy configuration | `/api/v1/policies`, `/api/v1/policy-versions/{id}` with `rac-rules`, `scorecard`, `decision-matrix`, `test-cases`, `validate`, `simulate`, `diff`, `submit` | Analyst writes and submits; approvers and auditors read |
+| Policy configuration | `/api/v1/policies`, `/api/v1/policy-versions/{id}` with `rac-rules`, `scorecard`, `decision-matrix`, `test-cases`, `validate`, `simulate`, `backtest`, `diff`, `submit` | Analyst writes, simulates, backtests, and submits; approvers and auditors read |
 | Approval | `/api/v1/approval-workflows`, `/api/v1/approval-requests` with `review` and `actions` | Admin configures workflows; approvers act on the active step |
-| Decisions | `/api/v1/decisions/evaluate`, `/api/v1/decisions/{id}` | API consumer evaluates and reads its own; auditor reads all |
+| Decisions | `/api/v1/decisions/evaluate`, `/api/v1/decisions`, `/api/v1/decisions/{id}` | API consumer / scoped `X-API-Key` client evaluates and reads its own permitted products; auditor reads all |
 | Audit | `/api/v1/audit/events`, `/api/v1/audit/decisions` | Auditor |
 
 Every route except `/health/*` can answer `503 SERVICE_BUSY` with `Retry-After: 1` when the process already handles `HTTP_MAX_IN_FLIGHT` requests (default 64).
@@ -195,7 +197,10 @@ The project was developed with the help of an AI coding assistant, under the rul
 | M4 Governance | Simulator, multi-level approval, atomic publishing, policy diff and review | Done (RF-017 to RF-021, PR #8 and #9) |
 | M5 Hardening | Audit search, metrics, rate limits, CI/CD, benchmarks, demo, stress and security tests | Done (RF-022 to RF-026 and the milestone validation, PR #10) |
 | OPS Operations | Database settings and TLS, log rotation, shutdown drain and healthcheck, caller in one query, weekly scan and build identity, OpenSSL fix | Done (OPS-01 to OPS-06, PR #17) |
-| Next | Runtime database role, complete audit events, stricter maker-checker, sessions, API clients, user management | Planned; see [BACKLOG.md](docs/BACKLOG.md) |
+| Phase 1 Polish | Approval error-mapping fixes, unused provider pruning, README & Mermaid upgrade, GitHub Pages Redoc, Compose healthcheck, milestone tags | Done (PR #24, PR #25) |
+| Phase 2 Hardening & Performance | Decoupled `Evaluate`, `LATERAL`/`ANY` batching, composite indexes + keyset cursor + archive partitions, single AST parse, lock-free `InFlight`, `runtime/metrics` + `sql.DBStats`, sharded rate limiter, `DBShutdownRunner`, anti-XFF/CORS lockdown, `METRICS_SCRAPER`, distroless image, CI hardening & GHCR/SBOM/Cosign release | Done (PR #26, [ADR 0031](docs/adr/0031-phase-2-hardening-and-performance.md)) |
+| Phase 3 Differentiators (`v1.0.0`) | User/role/approval-scope API with SoD, JWT revocation/refresh rotation/lockout, full audit expansion, scoped `X-API-Key` API clients, ranked `SCORE_FACTOR_*` adverse action reasons, historical portfolio backtesting | Done (PR #27, [ADR 0032](docs/adr/0032-phase-3-differentiator-features.md)) |
+| Next | Runtime database role, retention/masking, multi-instance shared state, native Go fuzz targets, restore drill | Planned; see [BACKLOG.md](docs/BACKLOG.md) |
 
 Ticket-level detail is in `SYSTEM_DESIGN.md` section 18; the limits found at each milestone are in [M2_NOTES.md](docs/M2_NOTES.md) to [M5_NOTES.md](docs/M5_NOTES.md).
 
