@@ -135,7 +135,7 @@ func ValidatePolicy(c Content, dictionary []DictionaryVariable, checkInput func(
 		collect("decision_matrix.", err)
 	}
 	if _, err := ValidateTestCases(c.TestCases.Inputs(), TestCaseContext{
-		Dictionary: dictionary, Rules: c.Rules, Matrix: c.Matrix, CheckInput: checkInput,
+		Dictionary: dictionary, Rules: c.Rules, Scorecard: c.Scorecard, Matrix: c.Matrix, CheckInput: checkInput,
 	}); err != nil {
 		collect("", err)
 	}

@@ -113,6 +113,7 @@ func (t TestCases) Inputs() []TestCaseInput {
 type TestCaseContext struct {
 	Dictionary []DictionaryVariable
 	Rules      RuleSet
+	Scorecard  *Scorecard
 	Matrix     DecisionMatrix
 	// CheckInput validates applicant facts against Dictionary with the data dictionary's own
 	// rules (required, null, type, scale, range), so a case is judged exactly as a real request
@@ -142,6 +143,11 @@ func ValidateTestCases(inputs []TestCaseInput, ctx TestCaseContext) (TestCases, 
 	reasons := map[string]bool{}
 	for _, r := range ctx.Rules {
 		reasons[r.ReasonCode] = true
+	}
+	if ctx.Scorecard != nil {
+		for _, ch := range ctx.Scorecard.Characteristics {
+			reasons[ScoreFactorReasonCode(ch.Code)] = true
+		}
 	}
 	grades := map[string]bool{}
 	for _, r := range ctx.Matrix {

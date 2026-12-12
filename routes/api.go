@@ -169,10 +169,12 @@ func Api() {
 	auditController := controllers.NewAuditController(
 		auditapp.NewSearchService(auditinfra.NewEventSearch(auditDB)),
 		decisionHistory)
-	// Policy simulator (RF-017): evaluates any version with the evaluation core of the Decision
-	// API and writes nothing, so it needs no database manager of its own.
+	// Policy simulator (RF-017) and historical portfolio backtesting (FEAT-02): evaluates any
+	// version with the evaluation core of the Decision API and writes nothing.
+	simulationDB := dbManager.WithModule(moduleSimulation)
 	simulationController := controllers.NewSimulationController(
-		simulationapp.NewService(simulationinfra.NewPolicySource(policyService)))
+		simulationapp.NewService(simulationinfra.NewPolicySource(policyService)).
+			WithSamples(simulationinfra.NewSampleSource(simulationDB)))
 	canSimulatePolicies := middleware.NewRequirePermission(domain.PermPolicySimulate)
 	// Approval workflow configuration (RF-018): the admin manages it (workflow:manage); the
 	// admin, approvers, and auditors read it.
@@ -263,6 +265,7 @@ func Api() {
 		// Submit freezes the draft and opens its approval request in one transaction (RF-019).
 		router.Middleware(approval, authenticate, canSubmitPolicies).Post("/policy-versions/{version_id}/submit", requestController.Submit)
 		router.Middleware(simulation, authenticate, analysisLimit, canSimulatePolicies).Post("/policy-versions/{version_id}/simulate", simulationController.Simulate)
+		router.Middleware(simulation, authenticate, analysisLimit, canSimulatePolicies).Post("/policy-versions/{version_id}/backtest", simulationController.Backtest)
 		router.Middleware(approval, authenticate, canReadWorkflows).Get("/approval-workflows", workflowController.Index)
 		router.Middleware(approval, authenticate, canManageWorkflows).Post("/approval-workflows", workflowController.Store)
 		router.Middleware(approval, authenticate, canReadWorkflows).Get("/approval-workflows/{workflow_id}", workflowController.Show)
