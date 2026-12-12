@@ -354,10 +354,10 @@ func (s *AuthService) Refresh(ctx context.Context, rawRefreshToken string, ttl t
 	now := s.now().UTC()
 
 	var (
-		principal  domain.Principal
-		newRaw     string
-		reused     bool
-		unauth     bool
+		principal domain.Principal
+		newRaw    string
+		reused    bool
+		unauth    bool
 	)
 	err := s.tx.WithinTransaction(ctx, func(ctx context.Context) error {
 		rec, err := s.sessions.FindRefreshTokenByHashForUpdate(ctx, hash)
