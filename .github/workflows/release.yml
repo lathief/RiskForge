@@ -16,7 +16,6 @@ permissions:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
 
 jobs:
   release:
@@ -38,11 +37,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Normalize repository name to lowercase for OCI references
+        id: repo
+        run: echo "name=$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
       - name: Extract Docker metadata
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          images: ${{ env.REGISTRY }}/${{ steps.repo.outputs.name }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -67,7 +70,7 @@ jobs:
       - name: Generate SPDX SBOM for pushed image digest
         uses: anchore/sbom-action@v0
         with:
-          image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.push.outputs.digest }}
+          image: ${{ env.REGISTRY }}/${{ steps.repo.outputs.name }}@${{ steps.push.outputs.digest }}
           format: spdx-json
           output-file: riskforge-sbom.spdx.json
           upload-artifact: false
@@ -80,11 +83,11 @@ jobs:
           retention-days: 90
 
       - name: Install Cosign
-        uses: sigstore/cosign-installer@v4
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Keyless sign image digest and attest SBOM with Cosign
         env:
-          IMAGE_REF: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.push.outputs.digest }}
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ steps.repo.outputs.name }}@${{ steps.push.outputs.digest }}
         run: |
           cosign sign --yes "$IMAGE_REF"
           cosign attest --yes --predicate riskforge-sbom.spdx.json --type spdxjson "$IMAGE_REF"
