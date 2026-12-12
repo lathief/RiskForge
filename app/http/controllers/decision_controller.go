@@ -1,8 +1,12 @@
 package controllers
 
 import (
+	"context"
 	"errors"
+	"math"
 	"sort"
+	"strconv"
+	"sync"
 	"time"
 
 	"github.com/goravel/framework/contracts/http"
@@ -13,17 +17,43 @@ import (
 	identitydomain "github.com/lathief/RiskForge/app/modules/identity/domain"
 	"github.com/lathief/RiskForge/app/platform/logging"
 	"github.com/lathief/RiskForge/app/platform/metrics"
+	"github.com/lathief/RiskForge/app/platform/ratelimit"
 )
 
 const codeDecisionNotFound = "DECISION_NOT_FOUND"
 
-// DecisionController is the HTTP adapter of the Decision API (RF-014, RF-015).
+// DecisionAccessDeniedHook records product-scope 403 denials into audit.events.
+type DecisionAccessDeniedHook func(ctx context.Context, actorID, apiClientID, productCode string)
+
+// DecisionController is the HTTP adapter of the Decision API (RF-014, RF-015, SEC-03).
 type DecisionController struct {
-	service *application.EvaluationService
+	service      *application.EvaluationService
+	history      *application.HistoryService
+	productLimit *ratelimit.Limiter
+	customLimits sync.Map // key: "<clientID>:<perMin>:<burst>" -> *ratelimit.Limiter
+	onDenied     DecisionAccessDeniedHook
 }
 
 func NewDecisionController(service *application.EvaluationService) *DecisionController {
 	return &DecisionController{service: service}
+}
+
+// WithHistory attaches decision history listing (GET /api/v1/decisions) scoped per client.
+func (c *DecisionController) WithHistory(history *application.HistoryService) *DecisionController {
+	c.history = history
+	return c
+}
+
+// WithProductLimiter attaches the default per-(client, product) rate limiter for scoped API clients.
+func (c *DecisionController) WithProductLimiter(l *ratelimit.Limiter) *DecisionController {
+	c.productLimit = l
+	return c
+}
+
+// WithAccessDeniedHook registers an audit hook for product-scope 403 rejections.
+func (c *DecisionController) WithAccessDeniedHook(fn DecisionAccessDeniedHook) *DecisionController {
+	c.onDenied = fn
+	return c
 }
 
 type decisionPolicyVersion struct {
@@ -206,6 +236,22 @@ func (c *DecisionController) evaluate(ctx http.Context) (http.Response, string) 
 	if !ok {
 		return responses.Unauthenticated(ctx), "unauthenticated"
 	}
+	if code != "" && !principal.CanAccessProduct(code) {
+		if c.onDenied != nil {
+			c.onDenied(ctx.Context(), principal.UserID, principal.APIClientID, code)
+		}
+		return responses.Forbidden(ctx), "forbidden"
+	}
+	if principal.IsAPIClient() && code != "" && ratelimit.Enabled() {
+		if wait, limited := c.checkClientProductRateLimit(principal, code); limited {
+			metrics.RateLimited.Inc("decision")
+			seconds := int(math.Ceil(wait.Round(time.Millisecond).Seconds()))
+			if seconds < 1 {
+				seconds = 1
+			}
+			return responses.TooManyRequests(ctx, strconv.Itoa(seconds)), "rate_limited"
+		}
+	}
 
 	result, err := c.service.Evaluate(ctx.Context(), principal.UserID, ctx.Request().Header(application.IdempotencyKeyHeader, ""),
 		application.Request{ApplicationID: id, ProductCode: code, Applicant: applicant})
@@ -220,6 +266,105 @@ func (c *DecisionController) evaluate(ctx http.Context) (http.Response, string) 
 	return ctx.Response().Json(http.StatusOK, toDecisionResponse(result.Decision)), outcome
 }
 
+func (c *DecisionController) checkClientProductRateLimit(p identitydomain.Principal, productCode string) (time.Duration, bool) {
+	limiter := c.productLimit
+	if p.RateLimitPerMin > 0 {
+		burst := p.RateLimitBurst
+		if burst < 1 {
+			burst = p.RateLimitPerMin
+		}
+		cacheKey := p.APIClientID + ":" + strconv.Itoa(p.RateLimitPerMin) + ":" + strconv.Itoa(burst)
+		if existing, ok := c.customLimits.Load(cacheKey); ok {
+			limiter = existing.(*ratelimit.Limiter)
+		} else {
+			fresh := ratelimit.New("decision_client", p.RateLimitPerMin, burst)
+			actual, _ := c.customLimits.LoadOrStore(cacheKey, fresh)
+			limiter = actual.(*ratelimit.Limiter)
+		}
+	}
+	if limiter == nil {
+		return 0, false
+	}
+	allowed, wait, untracked := limiter.Take("client:" + p.APIClientID + ":product:" + productCode)
+	if untracked {
+		metrics.RateLimiterFull.Inc("decision")
+	}
+	return wait, !allowed
+}
+
+// Index lists stored decisions scoped to the caller (SEC-03). An API consumer or scoped API
+// client sees only its own decisions (and only its permitted products); an auditor (audit:read)
+// sees all decisions.
+func (c *DecisionController) Index(ctx http.Context) http.Response {
+	principal, ok := auth.PrincipalFrom(ctx)
+	if !ok {
+		return responses.Unauthenticated(ctx)
+	}
+	if c.history == nil {
+		return responses.Internal(ctx)
+	}
+	var details []responses.Detail
+	q := ctx.Request()
+	filter := application.HistoryFilter{
+		ApplicationID:   q.Query("application_id"),
+		ProductCode:     q.Query("product_code"),
+		FinalDecision:   q.Query("final_decision"),
+		PolicyVersionID: q.Query("policy_version_id"),
+		Cursor:          q.Query("cursor"),
+	}
+	filter.From = queryTime(ctx, "from", &details)
+	filter.To = queryTime(ctx, "to", &details)
+	filter.Page, filter.PerPage = pageQuery(ctx, application.MaxPage, application.MaxPerPage, application.DefaultPerPage, &details)
+	if filter.Cursor != "" && q.Query("page") != "" {
+		details = addDetail(details, "cursor", "cannot_combine_with_page")
+	}
+	var invalid *application.InputError
+	if errors.As(filter.Validate(), &invalid) {
+		for _, i := range invalid.Issues {
+			details = addDetail(details, i.Field, i.Issue)
+		}
+	}
+	if len(details) > 0 {
+		return responses.ValidationError(ctx, "invalid query parameters", details...)
+	}
+	if filter.ProductCode != "" && !principal.CanAccessProduct(filter.ProductCode) {
+		if c.onDenied != nil {
+			c.onDenied(ctx.Context(), principal.UserID, principal.APIClientID, filter.ProductCode)
+		}
+		return responses.Forbidden(ctx)
+	}
+	if !principal.Can(identitydomain.PermAuditRead) {
+		filter.ClientID = principal.UserID
+		if principal.IsAPIClient() {
+			filter.AllowedProducts = principal.AllowedProducts
+		}
+	}
+
+	page, err := c.history.Decisions(ctx.Context(), filter)
+	if err != nil {
+		logging.Default().Error(ctx.Context(), "decision: list failed", err)
+		return responses.Internal(ctx)
+	}
+	data := make([]auditDecisionResponse, 0, len(page.Items))
+	for _, d := range page.Items {
+		data = append(data, toAuditDecision(d))
+	}
+	meta := http.Json{"per_page": page.PerPage}
+	if page.CursorMode {
+		meta["next_cursor"] = nonEmpty(page.NextCursor)
+	} else {
+		meta["page"] = page.Page
+		meta["total"] = page.Total
+		if page.NextCursor != "" {
+			meta["next_cursor"] = page.NextCursor
+		}
+	}
+	return ctx.Response().Json(http.StatusOK, http.Json{
+		"data": data,
+		"meta": meta,
+	})
+}
+
 // Show returns a stored decision (SYSTEM_DESIGN.md 13.1). A caller reads the decisions of its
 // own requests; an auditor (audit:read) reads all of them. Another client's decision is a 404.
 func (c *DecisionController) Show(ctx http.Context) http.Response {
@@ -227,9 +372,14 @@ func (c *DecisionController) Show(ctx http.Context) http.Response {
 	if !ok {
 		return responses.Unauthenticated(ctx)
 	}
-	d, err := c.service.Get(ctx.Context(),
-		application.Viewer{ClientID: principal.UserID, CanReadAll: principal.Can(identitydomain.PermAuditRead)},
-		ctx.Request().Route("decision_id"))
+	viewer := application.Viewer{
+		ClientID:   principal.UserID,
+		CanReadAll: principal.Can(identitydomain.PermAuditRead),
+	}
+	if principal.IsAPIClient() {
+		viewer.AllowedProducts = principal.AllowedProducts
+	}
+	d, err := c.service.Get(ctx.Context(), viewer, ctx.Request().Route("decision_id"))
 	if err != nil {
 		return c.fail(ctx, err)
 	}

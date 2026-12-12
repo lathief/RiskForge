@@ -28,6 +28,30 @@ type Principal struct {
 	Roles          []Role
 	ApprovalScopes []ApprovalScope
 	TokenVersion   int64
+	// APIClientID is non-empty when authenticated via a scoped API key (SEC-03).
+	APIClientID string
+	// AllowedProducts scopes an API client to specific product codes. Nil when unscoped (JWT user).
+	AllowedProducts []string
+	RateLimitPerMin int
+	RateLimitBurst  int
+}
+
+// IsAPIClient reports whether the caller authenticated with an API client key.
+func (p Principal) IsAPIClient() bool {
+	return p.APIClientID != ""
+}
+
+// CanAccessProduct reports whether the caller may evaluate or read decisions for productCode.
+func (p Principal) CanAccessProduct(productCode string) bool {
+	if !p.IsAPIClient() {
+		return true
+	}
+	for _, allowed := range p.AllowedProducts {
+		if allowed == productCode {
+			return true
+		}
+	}
+	return false
 }
 
 // HasApprovalScope reports whether the principal holds the approval scope.

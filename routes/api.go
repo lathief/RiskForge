@@ -125,11 +125,14 @@ func Api() {
 		})
 	authController := controllers.NewAuthController(authService)
 	userController := controllers.NewUserController(identityapp.NewUserService(userRepo, hasher, identityDB, identityAudit))
-	authenticate := middleware.NewAuthenticate(authService)
-
 	catalogDB := dbManager.WithModule(moduleCatalog)
 	catalogService := catalogapp.NewProductService(cataloginfra.NewProductRepository(catalogDB), catalogDB).WithAudit(recordAudit)
 	productController := controllers.NewProductController(catalogService)
+
+	apiClientRepo := identityinfra.NewAPIClientRepository(identityDB)
+	apiClientService := identityapp.NewAPIClientService(apiClientRepo, identityinfra.NewCatalogProducts(catalogService), identityDB, identityAudit)
+	apiClientController := controllers.NewAPIClientController(apiClientService)
+	authenticate := middleware.NewAuthenticate(authService).WithAPIClients(apiClientService)
 	dictionaryDB := dbManager.WithModule(moduleDictionary)
 	dictionaryService := dictionaryapp.NewVariableService(dictionaryinfra.NewVariableRepository(dictionaryDB), dictionaryDB).WithAudit(recordAudit)
 	dictionaryController := controllers.NewDictionaryController(dictionaryService)
@@ -149,14 +152,23 @@ func Api() {
 	policyResolver := decisioninfra.NewPolicyResolver(policyService)
 	registerCacheMetrics(policyResolver)
 	registerDBStatsMetrics()
+	decisionHistory := decisionapp.NewHistoryService(decisioninfra.NewDecisionRepository(auditDB))
 	decisionController := controllers.NewDecisionController(
 		decisionapp.NewEvaluationService(policyResolver,
-			decisioninfra.NewDecisionRepository(decisionDB), decisionDB))
+			decisioninfra.NewDecisionRepository(decisionDB), decisionDB)).
+		WithHistory(decisionHistory).
+		WithProductLimiter(Limiters.Decision).
+		WithAccessDeniedHook(func(ctx context.Context, actorID, apiClientID, productCode string) {
+			_ = auditRecorder.Record(ctx, auditapp.Event{
+				Action: "ACCESS_DENIED", AggregateType: "PRODUCT_SCOPE", AggregateID: productCode, ActorID: actorID,
+				Data: map[string]any{"api_client_id": apiClientID, "product_code": productCode, "reason": "product_scope_denied"},
+			})
+		})
 	// Audit search (RF-022): the auditor reads the event log and the decision history. Both
 	// only read, so they share the audit module's database manager.
 	auditController := controllers.NewAuditController(
 		auditapp.NewSearchService(auditinfra.NewEventSearch(auditDB)),
-		decisionapp.NewHistoryService(decisioninfra.NewDecisionRepository(auditDB)))
+		decisionHistory)
 	// Policy simulator (RF-017): evaluates any version with the evaluation core of the Decision
 	// API and writes nothing, so it needs no database manager of its own.
 	simulationController := controllers.NewSimulationController(
@@ -216,6 +228,13 @@ func Api() {
 		router.Middleware(identity, authenticate, canManageUsers).Put("/users/{user_id}/roles", userController.ReplaceRoles)
 		router.Middleware(identity, authenticate, canManageUsers).Put("/users/{user_id}/approval-scopes", userController.ReplaceApprovalScopes)
 
+		router.Middleware(identity, authenticate, canManageUsers).Get("/api-clients", apiClientController.Index)
+		router.Middleware(identity, authenticate, canManageUsers).Post("/api-clients", apiClientController.Store)
+		router.Middleware(identity, authenticate, canManageUsers).Get("/api-clients/{client_id}", apiClientController.Show)
+		router.Middleware(identity, authenticate, canManageUsers).Put("/api-clients/{client_id}/products", apiClientController.ReplaceProducts)
+		router.Middleware(identity, authenticate, canManageUsers).Post("/api-clients/{client_id}/rotate-key", apiClientController.RotateKey)
+		router.Middleware(identity, authenticate, canManageUsers).Post("/api-clients/{client_id}/revoke", apiClientController.Revoke)
+
 		router.Middleware(catalog, authenticate, canReadProducts).Get("/products", productController.Index)
 		router.Middleware(catalog, authenticate, canReadProducts).Get("/products/{code}", productController.Show)
 		router.Middleware(catalog, authenticate, canWriteProducts).Post("/products", productController.Store)
@@ -255,6 +274,7 @@ func Api() {
 		router.Middleware(approval, authenticate, analysisLimit, canReadApprovals).Get("/approval-requests/{request_id}/review", requestController.Review)
 		router.Middleware(policy, authenticate, analysisLimit, canReadPolicies).Get("/policy-versions/{version_id}/diff", policyController.Diff)
 		router.Middleware(decision, authenticate, decisionLimit, canEvaluateDecisions).Post("/decisions/evaluate", decisionController.Evaluate)
+		router.Middleware(decision, authenticate, canReadDecisions).Get("/decisions", decisionController.Index)
 		router.Middleware(decision, authenticate, canReadDecisions).Get("/decisions/{decision_id}", decisionController.Show)
 		router.Middleware(audit, authenticate, canReadAudit).Get("/audit/events", auditController.Events)
 		router.Middleware(audit, authenticate, canReadAudit).Get("/audit/decisions", auditController.Decisions)

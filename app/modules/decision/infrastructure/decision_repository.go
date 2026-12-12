@@ -224,7 +224,9 @@ const historyWhere = ` WHERE ($1::text IS NULL OR r.application_id = $1::text)
 	AND ($3::text IS NULL OR r.final_decision = $3::text)
 	AND ($4::uuid IS NULL OR r.policy_version_id = $4::uuid)
 	AND ($5::timestamptz IS NULL OR r.created_at >= $5::timestamptz)
-	AND ($6::timestamptz IS NULL OR r.created_at < $6::timestamptz)`
+	AND ($6::timestamptz IS NULL OR r.created_at < $6::timestamptz)
+	AND ($7::uuid IS NULL OR r.client_id = $7::uuid)
+	AND ($8::jsonb IS NULL OR r.product_code IN (SELECT jsonb_array_elements_text($8::jsonb)))`
 
 func optionalText(s string) any {
 	if s == "" {
@@ -244,8 +246,16 @@ func optionalTime(t *time.Time) any {
 // rule traces: the audit list needs the result and its policy version, not the applicant's data.
 // When f.Cursor is set, keyset seek skips COUNT(*) and OFFSET for O(1) deep-page reads.
 func (r *DecisionRepository) Search(ctx context.Context, f application.HistoryFilter) ([]application.DecisionSummary, int64, string, error) {
+	var allowedProductsArg any
+	if f.AllowedProducts != nil {
+		raw, err := json.Marshal(f.AllowedProducts)
+		if err != nil {
+			return nil, 0, "", err
+		}
+		allowedProductsArg = string(raw)
+	}
 	args := []any{optionalText(f.ApplicationID), optionalText(f.ProductCode), optionalText(f.FinalDecision),
-		optionalText(f.PolicyVersionID), optionalTime(f.From), optionalTime(f.To)}
+		optionalText(f.PolicyVersionID), optionalTime(f.From), optionalTime(f.To), optionalText(f.ClientID), allowedProductsArg}
 	q := r.db.Querier(ctx)
 
 	const baseSelect = `SELECT r.id::text AS id, r.created_at, r.application_id, r.product_code,
@@ -268,10 +278,10 @@ func (r *DecisionRepository) Search(ctx context.Context, f application.HistoryFi
 		query := baseSelect
 		qArgs := append([]any(nil), args...)
 		if hasPos {
-			query += ` AND (r.created_at, r.id) < ($7::timestamptz, $8::uuid) ORDER BY r.created_at DESC, r.id DESC LIMIT $9`
+			query += ` AND (r.created_at, r.id) < ($9::timestamptz, $10::uuid) ORDER BY r.created_at DESC, r.id DESC LIMIT $11`
 			qArgs = append(qArgs, pos.CreatedAt, pos.ID, f.PerPage+1)
 		} else {
-			query += ` ORDER BY r.created_at DESC, r.id DESC LIMIT $7`
+			query += ` ORDER BY r.created_at DESC, r.id DESC LIMIT $9`
 			qArgs = append(qArgs, f.PerPage+1)
 		}
 		if err := q.Select(&rows, query, qArgs...); err != nil {
@@ -288,7 +298,7 @@ func (r *DecisionRepository) Search(ctx context.Context, f application.HistoryFi
 		}
 		totalCount = total[0]
 		if err := q.Select(&rows,
-			baseSelect+` ORDER BY r.created_at DESC, r.id DESC LIMIT $7 OFFSET $8`,
+			baseSelect+` ORDER BY r.created_at DESC, r.id DESC LIMIT $9 OFFSET $10`,
 			append(args, f.PerPage, (f.Page-1)*f.PerPage)...); err != nil {
 			return nil, 0, "", err
 		}

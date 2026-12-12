@@ -29,5 +29,6 @@ func Migrations() []schema.Migration {
 		&migrations.M20261211000001AddPerformanceIndexesAndPartitionHelpers{},
 		&migrations.M20261211000002AddMetricsScraperRole{},
 		&migrations.M20261212000001AddIdentityLifecycleAndSessions{},
+		&migrations.M20261212000002CreateAPIClientsTables{},
 	}
 }
