@@ -491,4 +491,4 @@ Docs only, on top of REV-01 with DOC-003 (ADR 0030) merged in. Three read-only a
 
 | Item | Why | Planned in |
 |---|---|---|
-| `stress.sh`, `benchmark.sh`, `demo.sh` on Go 1.26 | The evaluate path did not change | After M5 |
+| `stress.sh`, `benchmark.sh`, `demo.sh` on Go 1.26 after Phase 2 | Phase 2 (PR #26, ADR 0031) decoupled `EvaluationService.Evaluate` and tuned DB queries/indexes; re-baseline on target hardware | After `v1.0.0` |

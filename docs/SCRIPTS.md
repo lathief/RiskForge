@@ -14,7 +14,7 @@ Every script lives in `scripts/` and runs its tools inside throwaway Docker cont
 | [`benchmark.sh`](#benchmarksh) | Engine-only and end-to-end performance baseline in a disposable project. | Only to build the stack | `storage/benchmark/` |
 | [`stress.sh`](#stresssh) | Overload, a paused database, recovery, soak, a login storm, and fairness, in a disposable project. | Only to build the stack | `storage/stress/` |
 | [`security-check.sh`](#security-checksh) | Black-box security checks of a running API: tokens, access control, hostile input, headers, data exposure, guessing. | Only to build the stack or pull Node | Nothing |
-| [`ci.sh`](#cish) | Every gate of the CI pipeline on your machine, with the same scripts. | Yes (some gates) | `storage/ci/` |
+| [`ci.sh`](#cish) | Core local script gates of the CI pipeline (`docs`, `contract`, `migrations`, `tests`, `e2e`, `image`, `vuln`, optional `vulnimage`); `lint`, `coverage`, and `security` run separately. | Yes (some gates) | `storage/ci/` |
 | [`docs-check.sh`](#docs-checksh) | Links, repository paths, and the lists of scripts and guides in the Markdown files. | Only to pull Node | Nothing |
 | [`contract-check.sh`](#contract-checksh) | OpenAPI lint, Postman byte parity, and the contract tests. | Only to build | Nothing |
 | [`migration-check.sh`](#migration-checksh) | Every migration up, down, and up again. | Only to download modules | Nothing |
@@ -38,6 +38,8 @@ Creates `.env.dev` from `.env.dev.example` (with `umask 077`) and fills these ke
 | `DB_PASSWORD` | 48 hex characters | PostgreSQL and the API |
 | `JWT_SECRET` | 64 hex characters | Signing access tokens (HS256) |
 | `DEMO_USER_PASSWORD` | 24 hex characters | All synthetic demo users |
+| `UID` | Host `id -u` (`0` on Windows MSYS/Git Bash) | Non-root user ID for `compose.yaml` (`api`) |
+| `GID` | Host `id -g` (`0` on Windows MSYS/Git Bash) | Non-root group ID for `compose.yaml` (`api`) |
 
 - **Safe to re-run.** Existing values are never overwritten: a new `DB_PASSWORD` would lock you out of the existing database volume.
 - **Run it after pulling** changes that add a key (Compose fails with `required variable ... is missing` otherwise).
@@ -83,11 +85,13 @@ The expected status of every request is decided by `scripts/postman/smoke-check.
 | Request | Expected |
 |---|---|
 | Health checks | 200 |
-| Login example | 401 (the saved example uses the placeholder password `<DEMO_USER_PASSWORD>`) |
-| Protected reads | 200 |
+| Login & refresh examples | 401 (saved examples use placeholder `<DEMO_USER_PASSWORD>` and `<refresh_token>`) |
+| `POST /api/v1/auth/logout` | 204 (allowed for any authenticated caller; `smoke-postman.sh` moves logout to the end of `/tmp/collection.json` so the shared smoke token stays valid) |
+| Protected reads (except admin-only routes below) | 200 |
 | `GET /api/v1/decisions/{decision_id}`, `GET /api/v1/approval-requests/{request_id}` and its review | 404 (placeholder ids: the read-only run creates no decision and no approval request) |
-| `GET /metrics` | 403 (`metrics:read` belongs to the admin, not the auditor) |
-| Protected writes | 403 (no write permission) |
+| `GET /metrics` | 403 (`metrics:read` belongs to `ADMIN` and `METRICS_SCRAPER`, not `AUDITOR`) |
+| `GET /api/v1/users*`, `GET /api/v1/api-clients*` | 403 (`user:manage` belongs to `ADMIN`, not `AUDITOR`) |
+| Other protected writes | 403 (no write permission) |
 
 Any other status, or a connection error, fails the run. When a route is added whose expected answer for the auditor is not one of these, add its rule to `smoke-check.js` next to the others. Example output:
 
@@ -122,8 +126,8 @@ ok   403 DELETE Remove the decision matrix of a draft
 ok   200 GET List the test cases of a version
 ok   403 PUT Replace the test cases of a draft
 ok   403 POST Validate a whole policy version
-# ... 16 more lines
-postman smoke: 46/46 requests as expected
+# ... 32 more lines
+postman smoke: 62/62 requests as expected
 ```
 
 The stack must be up, migrated, and seeded with the current `DEMO_USER_PASSWORD`. A test project whose users were created by the Go test suite has a different password, so login fails there.
@@ -145,7 +149,7 @@ The end-to-end check of the whole API over HTTP (it replaces `m4-e2e.sh`, which 
 | M2 | Dictionary reads and write permission, RAC expression errors (`unknown_variable`, `type_error`), scorecard overlap, matrix gap, the full validation report, unknown version. |
 | M3 | The golden cases through HTTP: approve, hard reject on age and blacklist, soft RAC `REFER` with grade A, null, wrong type, and zero income as `422` and never a decision, money as a JSON number, unknown product, missing `Idempotency-Key`, replay (`Idempotent-Replayed`), key reuse with another body, the consumer and the auditor reading a decision. |
 | M4 | Simulate without side effects, diff and impact, submit, review, quorum and the refusals (wrong tier, twice, stale step, comment required), publish and archive, the next decision on the new version, a rejection, and a rollback by clone. |
-| M5 | The approval history in the audit log (opened, actions, closed), the publication event, the decision history without input or trace, metrics for the admin only, no application data in them, and the analysis rate limit ending in `429` with `Retry-After`. |
+| M5 | The approval history in the audit log (opened, actions, closed), the publication event, the decision history without input or trace, metrics (`metrics:read` for `ADMIN` / `METRICS_SCRAPER`, refused for auditor/anonymous), no application data in them, and the analysis rate limit ending in `429` with `Retry-After`. |
 
 With `--project NAME` (a name that starts with `rf-test-` or `rf-live-`) the script creates the stack on `127.0.0.1:$E2E_PORT` (default 3200), migrates and seeds it, runs the checks, runs the Postman collection against it (`smoke-postman.sh`, skip with `--no-smoke`), and removes the project with `down -v` unless `--keep` is given. The first start compiles the app and takes a few minutes. Without `--project` the script changes data in the stack it talks to (a new product, policy versions, decisions, approvals), so never point it at a stack whose data you keep. Logins use `DEMO_USER_PASSWORD` from `.env.dev`, so the stack must have been seeded with the current value. The stack keeps the default rate limits, because section M5 checks them: run the script about once a minute at most against the same stack, or the login budget (burst 10) may run out.
 
@@ -155,7 +159,7 @@ With `--project NAME` (a name that starts with `rf-test-` or `rf-live-`) the scr
 ./scripts/demo.sh --project rf-live-demo --keep   # leave the stack running (port 3300, DEMO_PORT)
 API=http://127.0.0.1:3000 ./scripts/demo.sh       # a stack you started (it changes its data)
 ```
-The story of [DEMO.md](DEMO.md) in twelve steps: login as the six roles, read the active policy, evaluate the applicants in `scripts/demo/applications/` (approve, refer, two rejects, one invalid request), replay a request, draft a stricter policy, simulate and diff it, submit, approve in two tiers, evaluate the same applicant again, read the audit trail, and read the metrics. Each step prints the request and the fields that matter, and stops with exit code 1 when a response differs from what the story expects. With `--project NAME` (starting with `rf-test-` or `rf-live-`) it creates, migrates, seeds, and removes the project like `e2e.sh`; without it the script changes the data of the stack it talks to, and a second run does not start from the same state, because the first run already published the stricter policy.
+The story of [DEMO.md](DEMO.md) in twelve steps: login as the six demo accounts (five roles, two approver scopes), read the active policy, evaluate the applicants in `scripts/demo/applications/` (approve, refer, two rejects, one invalid request), replay a request, draft a stricter policy, simulate and diff it, submit, approve in two tiers, evaluate the same applicant again, read the audit trail, and read the metrics. Each step prints the request and the fields that matter, and stops with exit code 1 when a response differs from what the story expects. With `--project NAME` (starting with `rf-test-` or `rf-live-`) it creates, migrates, seeds, and removes the project like `e2e.sh`; without it the script changes the data of the stack it talks to, and a second run does not start from the same state, because the first run already published the stricter policy.
 
 ## test.sh
 ```sh
@@ -197,7 +201,7 @@ Runs the black-box checks of `scripts/security/probe.js` against a running, seed
 ./scripts/ci.sh --only docs,contract   # some gates
 ./scripts/ci.sh --skip vuln,image      # all but some (those two need the network)
 ```
-The pipeline of `.github/workflows/ci.yml` on your machine, with the same scripts, so a failure in CI is reproduced by one command here ([CI.md](CI.md)). The gates run in this order and all of them run, even after one fails: `docs`, `contract`, `migrations`, `tests`, `e2e`, `image`, `vuln` (and `vulnimage`, the Trivy scan of the image, only with `--only vulnimage`). Each gate gets its own Compose project named after `--id` (`rf-test-ci-<id>-...`, `rf-live-ci-<id>`), creates it, and removes it with `down -v` on that project only. Output goes to `storage/ci/<id>/<gate>.log`, a failing gate shows its last 25 lines, and the run ends with a table of PASS and FAIL and the time of each gate. The exit code is 0 only if every gate that ran passed.
+Runs the core local script gates of `.github/workflows/ci.yml` on your machine, with the same scripts, so a failure in CI is reproduced by one command here ([CI.md](CI.md)). The gates run in this order and all of them run, even after one fails: `docs`, `contract`, `migrations`, `tests`, `e2e`, `image`, `vuln` (and `vulnimage`, the Trivy scan of the image, only with `--only vulnimage`). The three additional CI jobs — `lint` (`golangci-lint`), `coverage` (`./scripts/coverage.sh --min-coverage 85`), and `security` (`./scripts/security-check.sh --project rf-live-sec`) — are run separately locally. Each gate gets its own Compose project named after `--id` (`rf-test-ci-<id>-...`, `rf-live-ci-<id>`), creates it, and removes it with `down -v` on that project only. Output goes to `storage/ci/<id>/<gate>.log`, a failing gate shows its last 25 lines, and the run ends with a table of PASS and FAIL and the time of each gate. The exit code is 0 only if every gate that ran passed.
 
 ## docs-check.sh
 ```sh
@@ -219,14 +223,14 @@ The API documentation gate of `SYSTEM_DESIGN.md` 5.6.3: Redocly lint of OpenAPI 
 ./scripts/migration-check.sh                  # project rf-test-migrations
 ./scripts/migration-check.sh rf-test-ci-1234 --keep
 ```
-Proves in a disposable database that every migration can be applied, undone, and applied again. It runs `migrate` (and a second `migrate` that must do nothing), fingerprints the whole schema (schemas, columns, defaults, indexes, constraints, triggers, functions), runs `migrate:rollback --step=1` once per migration (currently 20: each must succeed and each must change the fingerprint), checks that no application table or schema is left, runs `migrate` again and compares the fingerprint, then `migrate:reset` and `migrate` and compares again. Rolling back deletes data, so the database is created here and removed with `down -v` on that project only.
+Proves in a disposable database that every migration can be applied, undone, and applied again. It runs `migrate` (and a second `migrate` that must do nothing), fingerprints the whole schema (schemas, columns, defaults, indexes, constraints, triggers, functions), runs `migrate:rollback --step=1` once per migration (currently 22: each must succeed and each must change the fingerprint), checks that no application table or schema is left, runs `migrate` again and compares the fingerprint, then `migrate:reset` and `migrate` and compares again. Rolling back deletes data, so the database is created here and removed with `down -v` on that project only.
 
 ## image-check.sh
 ```sh
 ./scripts/image-check.sh         # builds the release image and checks it
 ./scripts/image-check.sh --keep  # leave it as riskforge-release-check:local
 ```
-Builds the distroless `Dockerfile` (`gcr.io/distroless/static-debian12:nonroot`, `USER 65532:65532`) and checks, with a disposable PostgreSQL on a private network, that the image has no `/bin/sh`, no `.env`, no `api/` contract, no Swagger UI, and no source (verified via `docker export` and `docker diff`); refuses to start with a failure status when the docs are enabled in production, when `APP_KEY` is missing, when `DB_SSLMODE=disable` in production, or when the configuration is incomplete, without printing a secret; runs the migrations with its own binary; answers `/health/ready`; does not serve `/swagger` or `/openapi.yaml`; sets the security headers; requires a token on `/metrics`; logs structured and framework JSON to stdout and writes no log file; passes `HEALTHCHECK` (`main healthcheck`), readiness `503` during `SHUTDOWN_DRAIN_MS`, TLS DB connection, and `VERSION`/`COMMIT` build stamping; and stops cleanly on SIGTERM with exit code 0. A `GOPROXY` in the environment is passed to the build. Nothing is pushed.
+Builds the distroless `Dockerfile` (`gcr.io/distroless/static-debian12`, `USER 65532:65532` matching distroless `nonroot`) and checks, with a disposable PostgreSQL on a private network, that the image has no `/bin/sh`, no `.env`, no `api/` contract, no Swagger UI, and no source (verified via `docker export` and `docker diff`); refuses to start with a failure status when the docs are enabled in production, when `APP_KEY` is missing, when `DB_SSLMODE=disable` in production, or when the configuration is incomplete, without printing a secret; runs the migrations with its own binary; answers `/health/ready`; does not serve `/swagger` or `/openapi.yaml`; sets the security headers; requires a token on `/metrics`; logs structured and framework JSON to stdout and writes no log file; passes `HEALTHCHECK` (`main healthcheck`), readiness `503` during `SHUTDOWN_DRAIN_MS`, TLS DB connection, and `VERSION`/`COMMIT` build stamping; and stops cleanly on SIGTERM with exit code 0. A `GOPROXY` in the environment is passed to the build. Nothing is pushed.
 
 ## vuln-check.sh
 ```sh

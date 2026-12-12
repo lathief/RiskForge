@@ -1,6 +1,6 @@
 # Test coverage
 
-Statement coverage of the Go code, measured at the M5 validation on Go 1.26.11 (RF-022 to RF-026 and the validation fixes, merged to `main` in PR #10). Not re-measured after OPS-01 to OPS-06 and REV-01, which added about 45 tests (`docs/VERIFICATION.md`). The validation added the in-flight gate (`app/http/middleware/in_flight.go`), the shared bucket of the limiter, the proxy check of `app/support`, and the `aggregate_id` check of the audit search, all with unit tests; the move to Go 1.26 and the module path `github.com/lathief/RiskForge` (ADR 0029) changed no statement, and the numbers did not move. They come from `./scripts/coverage.sh`, which runs the tests in a disposable `rf-test-*` Compose project with a real PostgreSQL and prints package paths relative to the module. There is no coverage gate in CI ([CI.md](CI.md)). Re-measure after each ticket and update this file. Do not run it while another stack (for example `rf-dev`) is writing to `storage/logs` (see `docs/DEVELOPMENT.md`).
+Statement coverage of the Go code, produced by `./scripts/coverage.sh` in a disposable `rf-test-*` Compose project against PostgreSQL 18. The latest full measurement at Phase 3 (PR #27, 62 OpenAPI operations) is **54.8%** unit and **87.4%** combined (`6976/7981` statements; see the history table below). CI enforces a minimum **85%** combined statement coverage gate via `./scripts/coverage.sh --min-coverage 85` ([CI.md](CI.md)). The per-package breakdown tables further down are the M5 validation snapshot (`57.7%` / `90.1%`, before OPS-01..06 and Phases 1–3) and can be refreshed at any time with `./scripts/coverage.sh`. Do not run it while another stack (for example `rf-dev`) is writing to `storage/logs` (see `docs/DEVELOPMENT.md`).
 
 ```sh
 ./scripts/coverage.sh                 # prints the two tables below as Markdown (project rf-test-coverage)
@@ -33,7 +33,7 @@ Both count every statement in `app/`, including packages that have no unit test 
 | M5 validation | 57.7% | 90.1% | In-flight gate and its client address key (unit tested, the middleware unit figure rose from 8.8% to 23.4%), shared limiter bucket, proxy configuration check, `aggregate_id` check; measured first on the host, then again in Compose on Go 1.26 with the same result |
 | Phase 3 (Items 9–11) | 54.8% | 87.4% | User/role/approval-scope API with SoD, JWT revocation + refresh rotation + per-account lockout, scoped API clients with dual-key rotation & per-product isolation, expanded audit trail, deterministic adverse action reason codes, and historical portfolio backtesting (62 OpenAPI ops, `6976/7981` statements, passes `>= 85%` CI coverage gate) |
 
-## Unit tests
+## Unit tests (M5 per-package snapshot; Phase 3 total: 54.8%)
 | Package | Statements | Covered | Coverage |
 |---|---:|---:|---:|
 | `app/http/auth` | 19 | 0 | 0.0% |
@@ -72,7 +72,7 @@ Both count every statement in `app/`, including packages that have no unit test 
 
 The business-rule packages (`*/domain`, `*/application`, `ruleengine`) are the ones unit tests are meant to cover, and they sit between 88% and 100% apart from `identity/domain` (73.9%). The low unit total is expected because the packages that talk to HTTP or SQL (`controllers`, `infrastructure`, `responses`, `auth`) have no unit tests by design; they are covered by the integration suites below. The total dropped from 59.4% at RF-016 because M4 added 281 controller statements and 176 approval repository statements, which only the integration suites run, and from 57.5% to 56.7% at RF-022 because the audit controller (67 statements), the event search (30), and the decision history query (26) are also reached only over HTTP. A low unit total is therefore expected, and the per-package lines are the useful part. `audit/application` grew from 6 to 44 statements and is at 97.7%. RF-023 raised the total to 57.3% because the new packages are unit tested: `platform/metrics` 98.2% and `platform/ratelimit` 95.8% of 160 statements together. `http/middleware` fell from 10.8% to 8.8% in the unit table at RF-023 because the rate limit and security header middleware (27 statements) need an HTTP request; the M5 validation raised it to 23.4% with unit tests of the in-flight gate and of the client address key.
 
-## Unit tests and integration tests together
+## Unit tests and integration tests together (M5 per-package snapshot; Phase 3 total: 87.4%)
 | Package | Statements | Covered | Coverage |
 |---|---:|---:|---:|
 | `app/http/auth` | 19 | 17 | 89.5% |

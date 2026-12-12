@@ -21,7 +21,7 @@ cd RiskForge
 ./scripts/init-dev-env.sh
 ```
 
-`init-dev-env.sh` creates `.env.dev` (git-ignored) with random `APP_KEY`, `DB_PASSWORD`, `JWT_SECRET`, and `DEMO_USER_PASSWORD`. Re-running it only adds missing keys; it never overwrites values, because changing `DB_PASSWORD` would lock you out of an existing database volume.
+`init-dev-env.sh` creates `.env.dev` (git-ignored) with random `APP_KEY`, `DB_PASSWORD`, `JWT_SECRET`, and `DEMO_USER_PASSWORD`, and sets host `UID` and `GID` (for non-root Compose execution without `CAP_DAC_OVERRIDE`). Re-running it only adds missing keys; it never overwrites values, because changing `DB_PASSWORD` would lock you out of an existing database volume.
 
 ## 3. Start the stack
 
@@ -47,13 +47,13 @@ The seeders create synthetic demo users, the demo product `KTA_DEMO`, the eight-
 
 | Username | Role | Can |
 |---|---|---|
-| `demo_admin` | `ADMIN` | Manage products and dictionary variables, configure approval workflows, and read `GET /metrics` (RF-023). |
-| `demo_analyst` | `RISK_ANALYST` | Read products, manage dictionary variables; owns policy drafts: opens, edits, clones, and submits them. |
+| `demo_admin` | `ADMIN` | Manage users, roles, approval scopes, scoped API clients, products, and dictionary variables, configure approval workflows, and read `GET /metrics`. |
+| `demo_analyst` | `RISK_ANALYST` | Read products, manage dictionary variables; owns policy drafts: opens, edits, clones, validates, simulates, backtests, and submits them. |
 | `demo_approver_1`, `demo_approver_2` | `RISK_APPROVER` | Read products and the dictionary; approve or reject submitted policies (M4): `demo_approver_1` holds the `RISK_LEAD` scope (step 1), `demo_approver_2` the `HEAD_OF_RISK` scope (step 2). |
 | `demo_auditor` | `AUDITOR` | Read-only access, and the only role that searches the audit log and the decision history (`GET /audit/events`, `GET /audit/decisions`, RF-022). |
 | `demo_loan_application` | `API_CONSUMER` | The Loan Application client; calls the decision API (M3). |
 
-All demo users share the password stored as `DEMO_USER_PASSWORD` in `.env.dev`.
+All demo users share the password stored as `DEMO_USER_PASSWORD` in `.env.dev`. A sixth role (`METRICS_SCRAPER`, `metrics:read` only) is also defined in `identity.roles` for least-privilege Prometheus scraping; it is not seeded as a demo account and can be assigned via `POST /api/v1/users`.
 
 ## 5. First authenticated request
 
@@ -75,7 +75,7 @@ The token is valid for 60 minutes (`JWT_TTL`). More calls, including every error
 
 - **Swagger UI:** <http://127.0.0.1:3000/swagger>. Click **Authorize** and paste the token from step 5. The page is served only when `APP_ENV` is `local` or `testing`.
 - **Postman:** import `api/postman/RiskForge.postman_collection.json` and `api/postman/RiskForge.local.postman_environment.json`, run "Exchange username and password for an access token", then copy `access_token` into the `accessToken` variable.
-- **Logs:** every request is traceable by its `X-Request-ID` across `storage/logs/activity.log`, `error.log`, and `query.log`. See `SYSTEM_DESIGN.md` 15.4.
+- **Logs:** every request is traceable by its `X-Request-ID` across `storage/logs/activity.log`, `error.log`, and `query.log` (plus `lifetime.log` for process lifecycle events). See `SYSTEM_DESIGN.md` 15.4.
 
 ## 7. Run the tests
 

@@ -6,7 +6,7 @@ info:
   description: |
     Contract for the full RiskForge platform (RF-001 to RF-026, M1/M5 hardening, Phase 2 performance/security hardening, and Phase 3 user/API-client lifecycle, adverse action reason codes, and historical backtesting).
 
-    - All `/api/v1` endpoints except login and refresh require `Authorization: Bearer <token>` (or `X-API-Key: rfk_...` for scoped API clients on Decision API endpoints).
+    - All `/api/v1` endpoints except login and refresh require `Authorization: Bearer <token>` (or `X-API-Key: rfk_...` for scoped API clients, accepted by the shared auth middleware with `API_CONSUMER` permissions on Decision API endpoints and `/api/v1/auth/me`).
     - Authorization is permission-based. Each operation lists the required permission
       in `x-required-permission`; when `x-alternative-permissions` is also present, holding
       any one of those permissions grants access too. The role-to-permission matrix lives in
@@ -16,10 +16,11 @@ info:
       and may not carry it.
     - Semantic validation errors use HTTP 422 consistently.
     - Request bodies are limited to 64 KiB. Requests are limited to 3 seconds.
-    - Rate limits (RF-023): login per client address, `POST /decisions/evaluate` per caller, and
-      `simulate`, `validate`, `diff`, and `review` per caller. A refused request is `429 RATE_LIMITED`
-      with `Retry-After`; an IPv6 client address counts as its /64 prefix. Reads and the other writes
-      have no rate limit.
+    - Rate limits (RF-023, Phase 3): `POST /auth/login` and `POST /auth/refresh` share a per-client-address
+      bucket; `POST /decisions/evaluate` is limited per caller (plus per-`(client, product)` budgets for scoped
+      `X-API-Key` API clients); and `simulate`, `backtest`, `validate`, `diff`, and `review` share a per-caller
+      bucket. A refused request is `429 RATE_LIMITED` with `Retry-After`; an IPv6 client address counts as its
+      /64 prefix. Reads and the other writes have no rate limit.
     - Load shedding (M5 validation): every route except `/health/*` answers `503 SERVICE_BUSY` with
       `Retry-After: 1` when the process already handles `HTTP_MAX_IN_FLIGHT` requests (default 64;
       0 switches the limit off). Retry after the given time.
@@ -135,7 +136,7 @@ paths:
         - `riskforge_decision_requests_total{outcome}` and `riskforge_decision_duration_seconds{outcome}`:
           `APPROVE`, `REFER`, `REJECT`, `replayed`, and one value per failure (`input_error`,
           `product_not_found`, `policy_not_active`, `idempotency_conflict`, `busy`, `policy_error`,
-          `evaluation_error`, `error`). A failure is never counted as `REJECT`.
+          `evaluation_error`, `unauthenticated`, `forbidden`, `rate_limited`, `error`). A failure is never counted as `REJECT`.
         - `riskforge_approval_actions_total{action}` and `riskforge_policy_publish_total`.
         - `riskforge_policy_cache_{hits,misses,loads,waits}_total` and `riskforge_policy_cache_entries`.
         - `riskforge_rate_limited_total{limiter}` and `riskforge_rate_limiter_table_full_total{limiter}`.
@@ -170,10 +171,10 @@ paths:
       tags: [Auth]
       summary: Exchange username and password for an access token
       description: |
-        Unknown user, wrong password, malformed username, and disabled account all return
-        the same 401 body. Password checks share a bounded pool (`HASH_MAX_CONCURRENT`);
-        when it is saturated the server answers 503 with `Retry-After` instead of queueing.
-        The 200 response is sent with `Cache-Control: no-store`.
+        Unknown user, wrong password, malformed username, disabled account, and locked-out account
+        (per-account exponential lockout) all return the same 401 body. Password checks share a
+        bounded pool (`HASH_MAX_CONCURRENT`); when it is saturated the server answers 503 with
+        `Retry-After` instead of queueing. The 200 response is sent with `Cache-Control: no-store`.
       operationId: login
       security: []
       requestBody:
@@ -192,7 +193,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/TokenResponse" }
-              example: { access_token: "<access_token>", token_type: Bearer, expires_in: 3600 }
+              example: { access_token: "<access_token>", token_type: Bearer, expires_in: 3600, refresh_token: "<refresh_token>", refresh_expires_in: 1209600 }
         "401":
           description: Credentials rejected.
           headers:
@@ -372,6 +373,7 @@ paths:
         "413": { $ref: "#/components/responses/PayloadTooLarge" }
         "422": { $ref: "#/components/responses/ValidationError" }
         "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/ServiceBusy" }
 
   /api/v1/users/{user_id}:
     parameters:
@@ -434,6 +436,7 @@ paths:
         "413": { $ref: "#/components/responses/PayloadTooLarge" }
         "422": { $ref: "#/components/responses/ValidationError" }
         "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/ServiceBusy" }
 
   /api/v1/users/{user_id}/roles:
     parameters:
@@ -623,7 +626,7 @@ paths:
               schema: { $ref: "#/components/schemas/APIClient" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
+        "404": { $ref: "#/components/responses/APIClientNotFound" }
         "408": { $ref: "#/components/responses/RequestTimeout" }
         "500": { $ref: "#/components/responses/InternalError" }
 
@@ -662,7 +665,7 @@ paths:
               schema: { $ref: "#/components/schemas/APIClient" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
+        "404": { $ref: "#/components/responses/APIClientNotFound" }
         "408": { $ref: "#/components/responses/RequestTimeout" }
         "409":
           description: API client is revoked (`API_CLIENT_REVOKED`).
@@ -712,7 +715,7 @@ paths:
               schema: { $ref: "#/components/schemas/APIClientIssued" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
+        "404": { $ref: "#/components/responses/APIClientNotFound" }
         "408": { $ref: "#/components/responses/RequestTimeout" }
         "409":
           description: API client is revoked (`API_CLIENT_REVOKED`).
@@ -750,7 +753,7 @@ paths:
               schema: { $ref: "#/components/schemas/APIClient" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
+        "404": { $ref: "#/components/responses/APIClientNotFound" }
         "408": { $ref: "#/components/responses/RequestTimeout" }
         "500": { $ref: "#/components/responses/InternalError" }
 
@@ -1688,7 +1691,8 @@ paths:
         draft's current RAC rules and decision matrix:
         input keys must be input variables of the dictionary (`unknown_variable`,
         `derived_not_allowed`); `grade` must be a grade of the matrix (`unknown_grade`) and every
-        reason code a reason code of a RAC rule (`unknown_reason_code`); and the input is **run
+        reason code must match a RAC rule reason code or a scorecard adverse-action code
+        (`SCORE_FACTOR_<CHARACTERISTIC_CODE>`, otherwise `unknown_reason_code`); and the input is **run
         against the data dictionary**: a `DECISION` case needs an input that passes it (the issue
         of the dictionary is reported at `input.<variable>`), and an `INPUT_VALIDATION_ERROR` case
         needs one that fails it (`validation_error_not_raised`). "Fails" includes the preconditions of
@@ -2453,10 +2457,29 @@ paths:
               schema: { $ref: "#/components/schemas/BacktestResponse" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
+        "404": { $ref: "#/components/responses/PolicyVersionNotFound" }
         "408": { $ref: "#/components/responses/RequestTimeout" }
         "413": { $ref: "#/components/responses/PayloadTooLarge" }
-        "422": { $ref: "#/components/responses/ValidationError" }
+        "422":
+          description: Invalid backtest filter (`INPUT_VALIDATION_ERROR`) or the policy version cannot be compiled/evaluated yet (`POLICY_NOT_EVALUABLE`).
+          headers:
+            X-Request-ID: { $ref: "#/components/headers/XRequestID" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+              examples:
+                notEvaluable:
+                  value:
+                    error: { code: POLICY_NOT_EVALUABLE, message: "the policy version cannot be evaluated as it is; policy configuration error: the policy has no scorecard" }
+                    request_id: 4c8d1f2e3a9b4c5d6e7f8a9b0c1d2e3f
+                invalidInput:
+                  value:
+                    error:
+                      code: INPUT_VALIDATION_ERROR
+                      message: invalid backtest request
+                      details:
+                        - { field: limit, issue: must_be_between_1_and_2000 }
+                    request_id: 1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d
         "429": { $ref: "#/components/responses/RateLimited" }
         "500": { $ref: "#/components/responses/InternalError" }
 
@@ -2572,8 +2595,10 @@ paths:
 
         A stored decision keeps the policy version and checksum it was made with, the normalized
         input, and the full trace, and cannot be changed or deleted. Read it with
-        `GET /decisions/{decision_id}`. Any `API_CONSUMER` may evaluate any product;
-        per-product authorization needs API clients, which do not exist yet.
+        `GET /decisions/{decision_id}` or list caller-scoped runs with `GET /decisions`. JWT
+        `API_CONSUMER` users may evaluate any active product; scoped `X-API-Key` API clients are
+        restricted to their configured `product_codes` whitelist (`403 FORBIDDEN`, audited as
+        `ACCESS_DENIED`) and subject to per-`(client, product)` rate limits.
         The request and response bodies of the decision endpoints are never written to the
         activity log (they hold the applicant's financial data); the log keeps the caller, the
         route, the status, the duration, and the request id.
@@ -2691,10 +2716,11 @@ paths:
       description: |
         Returns a decision exactly as `POST /decisions/evaluate` returned it, including its
         `decision_id`, `created_at`, the policy version and checksum it was made with, and the
-        full trace. The API consumer reads the decisions of its **own** requests; an auditor
-        (`audit:read`) reads all of them. A decision of another client, an unknown id, and an id
-        that is not a UUID are all `404 DECISION_NOT_FOUND`, so the existence of another
-        client's decision is not disclosed.
+        full trace. The API consumer reads the decisions of its **own** requests (and for scoped
+        `X-API-Key` clients, only for permitted products); an auditor (`audit:read`) reads all of
+        them. A decision of another client or unpermitted product, an unknown id, and an id that
+        is not a UUID are all `404 DECISION_NOT_FOUND`, so the existence of another client's
+        decision is not disclosed.
       operationId: getDecision
       x-required-permission: decision:read
       security:
@@ -2739,7 +2765,15 @@ paths:
         `APPROVAL_REQUEST_CLOSED`. **Publication history of a version:**
         `aggregate_type=POLICY_VERSION&aggregate_id=<version id>` returns
         `POLICY_VERSION_PUBLISHED`. Workflow configuration is `APPROVAL_WORKFLOW_CREATED` and
-        `APPROVAL_WORKFLOW_VERSION_CREATED`.
+        `APPROVAL_WORKFLOW_VERSION_CREATED`. **Security and configuration audit (Phase 3, SEC-17):**
+        also records `USER` (`AUTH_LOGIN_SUCCEEDED`, `AUTH_LOGIN_FAILED`, `AUTH_ACCOUNT_LOCKED`,
+        `AUTH_TOKEN_REFRESHED`, `AUTH_REFRESH_REUSE_DETECTED`, `AUTH_LOGOUT`, `USER_CREATED`,
+        `USER_UPDATED`, `USER_ROLES_UPDATED`, `USER_APPROVAL_SCOPES_UPDATED`), `API_CLIENT`
+        (`API_CLIENT_CREATED`, `API_CLIENT_PRODUCTS_UPDATED`, `API_CLIENT_KEY_ROTATED`,
+        `API_CLIENT_REVOKED`), `ACCESS_CONTROL` and `PRODUCT_SCOPE` (`ACCESS_DENIED`), `PRODUCT`
+        (`PRODUCT_CREATED`, `PRODUCT_UPDATED`), `DICTIONARY_VARIABLE`
+        (`DICTIONARY_VARIABLE_CREATED`, `DICTIONARY_VARIABLE_UPDATED`), and `POLICY_DRAFT`
+        (`POLICY_DRAFT_CREATED`, `POLICY_DRAFT_CLONED`, `POLICY_DRAFT_UPDATED`).
 
         `data` is redacted again when it is read: a value stored under a key such as `password`
         or `api_key` is returned as `[REDACTED]`. The search does not write events.
@@ -2821,7 +2855,7 @@ paths:
           schema: { type: string, maxLength: 64, pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$", example: LOAN-APP-DEMO-0001 }
         - name: product_code
           in: query
-          schema: { type: string, maxLength: 32, example: KTA_DEMO }
+          schema: { $ref: "#/components/schemas/ProductCode" }
         - name: final_decision
           in: query
           schema: { type: string, enum: [APPROVE, REFER, REJECT], example: APPROVE }
@@ -3158,7 +3192,7 @@ components:
           properties:
             id: { type: string, format: uuid }
             number: { type: integer, minimum: 1 }
-            status: { type: string, enum: [DRAFT, PENDING_APPROVAL, ACTIVE, ARCHIVED, REJECTED] }
+            status: { $ref: "#/components/schemas/PolicyStatus" }
             product_code: { $ref: "#/components/schemas/ProductCode" }
             scope: { type: string }
             checksum: { type: [string, "null"] }
@@ -4358,7 +4392,7 @@ components:
         reason_codes:
           type: array
           items: { type: string }
-          description: Reason codes of the RAC rules that failed, in rule order. The matrix has none, so a matrix decision adds no code.
+          description: Reason codes of failed RAC rules in rule order, followed on scorecard/matrix `REJECT` or `REFER` outcomes by up to 4 deterministically ranked `SCORE_FACTOR_<CHARACTERISTIC_CODE>` adverse-action codes (ordered by positive point shortfall descending).
         refer_flag: { type: boolean, description: True when a soft (REFER) RAC rule failed. }
         derived_features:
           type: array
@@ -4809,7 +4843,7 @@ components:
           type: array
           maxItems: 20
           items: { type: string, pattern: "^[A-Z][A-Z0-9_]{2,63}$" }
-          description: "Optional for DECISION: reason codes of the version's RAC rules, as a set."
+          description: "Optional for DECISION: reason codes of the version's RAC rules or scorecard `SCORE_FACTOR_<CHARACTERISTIC_CODE>` codes, as a set."
     TestCaseInput:
       type: object
       additionalProperties: false
@@ -4985,7 +5019,7 @@ components:
             reason_codes:
               type: array
               items: { type: string }
-              description: Reason codes of the RAC rules that failed, in rule order.
+              description: Reason codes of failed RAC rules in rule order, plus up to 4 ranked `SCORE_FACTOR_<CHARACTERISTIC_CODE>` codes on matrix `REJECT`/`REFER`.
             message:
               type: [string, "null"]
               description: The invalid fields or the error, for an outcome other than DECISION.
@@ -5089,8 +5123,8 @@ components:
         action:
           type: string
           pattern: "^[A-Z][A-Z0-9_]{2,63}$"
-          description: What happened, for example `POLICY_VERSION_PUBLISHED`, `APPROVAL_REQUEST_OPENED`, `APPROVAL_ACTION_RECORDED`, `APPROVAL_REQUEST_CLOSED`, `APPROVAL_WORKFLOW_CREATED`, `APPROVAL_WORKFLOW_VERSION_CREATED`.
-        aggregate_type: { type: string, pattern: "^[A-Z][A-Z0-9_]{2,63}$", description: "The kind of entity: `APPROVAL_REQUEST`, `POLICY_VERSION`, or a workflow type." }
+          description: "What happened, for example `AUTH_LOGIN_SUCCEEDED`, `ACCESS_DENIED`, `USER_CREATED`, `API_CLIENT_CREATED`, `PRODUCT_UPDATED`, `DICTIONARY_VARIABLE_UPDATED`, `POLICY_DRAFT_UPDATED`, `POLICY_VERSION_PUBLISHED`, `APPROVAL_REQUEST_OPENED`, `APPROVAL_ACTION_RECORDED`, `APPROVAL_REQUEST_CLOSED`, `APPROVAL_WORKFLOW_CREATED`, `APPROVAL_WORKFLOW_VERSION_CREATED`."
+        aggregate_type: { type: string, pattern: "^[A-Z][A-Z0-9_]{2,63}$", description: "The kind of entity: `USER`, `API_CLIENT`, `ACCESS_CONTROL`, `PRODUCT_SCOPE`, `PRODUCT`, `DICTIONARY_VARIABLE`, `POLICY_DRAFT`, `POLICY_VERSION`, `APPROVAL_WORKFLOW`, or `APPROVAL_REQUEST`." }
         aggregate_id: { type: string, description: The id of the entity. }
         actor:
           type: [object, "null"]
@@ -5175,14 +5209,24 @@ components:
         meta: { $ref: "#/components/schemas/AuditPageMeta" }
   responses:
     NotFound:
-      description: The requested resource was not found.
+      description: The requested user was not found.
       headers:
         X-Request-ID: { $ref: "#/components/headers/XRequestID" }
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorResponse" }
           example:
-            error: { code: USER_NOT_FOUND, message: resource not found }
+            error: { code: USER_NOT_FOUND, message: user not found }
+            request_id: 4c8d1f2e3a9b4c5d6e7f8a9b0c1d2e3f
+    APIClientNotFound:
+      description: No API client has this id.
+      headers:
+        X-Request-ID: { $ref: "#/components/headers/XRequestID" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+          example:
+            error: { code: API_CLIENT_NOT_FOUND, message: api client not found }
             request_id: 4c8d1f2e3a9b4c5d6e7f8a9b0c1d2e3f
     Unauthenticated:
       description: Missing, malformed, tampered, or expired token, or the user is disabled.
@@ -5318,9 +5362,9 @@ components:
             request_id: 5e4d3c2b1a0f9e8d7c6b5a493827160f
     ServiceBusy:
       description: |
-        The process is saturated: the password hashing capacity (login), or the limit of requests
-        in flight (`HTTP_MAX_IN_FLIGHT`, any route except `/health/*`). Retry after the given
-        number of seconds.
+        The process is saturated: the password hashing capacity (login, user creation, or password
+        update), or the limit of requests in flight (`HTTP_MAX_IN_FLIGHT`, any route except
+        `/health/*`). Retry after the given number of seconds.
       headers:
         X-Request-ID: { $ref: "#/components/headers/XRequestID" }
         Retry-After:
@@ -5334,9 +5378,10 @@ components:
             request_id: 6f5e4d3c2b1a0f9e8d7c6b5a49382716
     RateLimited:
       description: |
-        The caller used up the rate limit of this route (token bucket per user, or per client
-        address for login; an IPv6 address counts as its /64 prefix). Retry after the number of
-        seconds in `Retry-After`. The limits are set in `config/ratelimit.go` (`RATE_LIMIT_*`).
+        The caller used up the rate limit of this route (token bucket per user, per `(client,
+        product)` for scoped API clients on evaluate, or per client address for login and refresh;
+        an IPv6 address counts as its /64 prefix). Retry after the number of seconds in
+        `Retry-After`. The limits are set in `config/ratelimit.go` (`RATE_LIMIT_*`).
       headers:
         X-Request-ID: { $ref: "#/components/headers/XRequestID" }
         Retry-After:

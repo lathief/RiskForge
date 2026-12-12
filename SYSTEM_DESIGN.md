@@ -1,8 +1,8 @@
 # RiskForge — System Design
 
 > **Project type:** Personal portfolio / Backend Engineering  
-> **Document status:** Design specification v1.4. Milestones 1 to 5 and the operational hardening items OPS-01 to OPS-06 are merged into `main` (PR #17). The status of each milestone is in `README.md` (Roadmap). Findings that are not yet addressed are in `docs/BACKLOG.md`.  
-> **Updated:** 29 November 2026  
+> **Document status:** Design specification v1.5. Milestones 1 to 5, operational hardening OPS-01 to OPS-06 (PR #17), Phase 1 polish (PR #24/#25), Phase 2 hardening & performance (PR #26, ADR 0031), and Phase 3 differentiator features (PR #27, ADR 0032, released as `v1.0.0`) are merged into `main`. The status of each milestone/phase is in `README.md` (Roadmap). Remaining open findings are in `docs/BACKLOG.md`.  
+> **Updated:** 12 December 2026  
 > **Primary language:** English (translated from the Indonesian original in DOC-002)  
 > **Core stack:** Go 1.26.x · Goravel v1.18 (Fiber HTTP driver) · PostgreSQL 18.x · Modular Monolith · REST API · OpenAPI 3.1 · Swagger UI · Postman Collection · Docker Compose  
 > **Implementation principle:** Finish one working, tested vertical slice before adding new features.
@@ -177,7 +177,8 @@ A **Risk Analyst** can create a policy for a synthetic credit product, test samp
 | `RISK_ANALYST` | Create/clone/edit drafts, simulate, submit for approval | Must not approve their own submission. |
 | `RISK_APPROVER` | Review the diff, approve/reject according to tier & scope | Must not edit a draft that is under review. |
 | `AUDITOR` | Read-only decision trace, policy history, approval history | Cannot create/change policies. |
-| `API_CONSUMER` | Calls decision evaluation for authorized products | Cannot modify policies or approvals. |
+| `API_CONSUMER` | Calls decision evaluation for authorized products (JWT user or scoped `X-API-Key` client) | Cannot modify policies or approvals. |
+| `METRICS_SCRAPER` | Reads `GET /metrics` (`metrics:read` only, added in Phase 2 / ADR 0031) | Least-privilege Prometheus scrape role; no business API access. |
 
 **Use cases:**
 
@@ -591,13 +592,13 @@ Use **one PostgreSQL database** with logical schemas, through the official `gora
 
 | Schema | Core tables | Notes |
 |---|---|---|
-| `identity` | `users`, `roles`, `user_roles`, `user_approval_scopes` | Credential/token metadata is not exposed to consumers. |
+| `identity` | `users` (incl. `token_version`, `tokens_valid_after`, `failed_login_attempts`, `locked_until`), `roles` (incl. `METRICS_SCRAPER`), `user_roles`, `user_approval_scopes`, `revoked_tokens`, `refresh_tokens`, `api_clients`, `api_client_products` | Credential/token/key hashes are never exposed to consumers; Phase 3 added session revocation, refresh rotation, lockout, user/scope API, and scoped `X-API-Key` clients (`ADR 0032`). |
 | `catalog` | `products` | Unique product code and active state. |
 | `dictionary` | `schema_state`, `variables`, `variable_versions` (RF-005). Feature formulas (RF-011) live in code, not in a table: see 8.2 | Type, nullability, scale, unit, valid range; append-only versions with a global schema version (8.1). |
 | `policy` | `policy_packages`, `policy_versions` (RF-006), `rac_rules` (RF-007), `scorecards`, `scorecard_characteristics`, `scorecard_bins` (RF-008), `decision_matrix_rows` (RF-009), `test_cases` (RF-010), `active_policy_bindings` | Relational constraints & version references. |
 | `approval` | `workflow_definitions`, `workflow_versions`, `workflow_steps` (RF-018, Section 11.5), `requests`, `actions` (RF-019, Section 11.6); approver scope in `identity.user_approval_scopes` | Role, quorum, frozen workflow snapshot. Configuration is append-only; a version never changes. |
-| `decision` | `requests`, `runs`, `rule_traces` | Idempotency, policy ref, result, score breakdown, execution status. |
-| `audit` | `events` (RF-020, Section 11.7; `seq` column RF-022) | Append-only event metadata and actor. Approval search and history in RF-022 (Section 11.9). |
+| `decision` | `requests`, `runs`, `rule_traces`, `runs_archive` (monthly range-partitioned archive, Phase 2) | Idempotency, policy ref, result, score breakdown, execution status. |
+| `audit` | `events` (RF-020, `seq` RF-022, expanded Phase 3 `SEC-17`), `events_archive` (monthly range-partitioned archive, Phase 2), function `audit.ensure_monthly_partition(regclass, date)` | Append-only event metadata and actor across auth, access control, users, API clients, catalog, dictionary, policy drafts, and governance. |
 
 ### 7.0 Database access strategy (Goravel)
 
@@ -631,10 +632,11 @@ Use **one PostgreSQL database** with logical schemas, through the official `gora
 
 - Product code, package/product foreign keys, active policy bindings.
 - Approval request: `(status, submitted_at DESC)`, `current_step`, `(product_code, submitted_at DESC)`; approval action: `(request_id, created_at)`.
-- Decision history: `(application_id, created_at DESC)`, `(policy_version_id, created_at DESC)`, `(client_id, created_at DESC)`.
-- Audit events: `(aggregate_type, aggregate_id, occurred_at)`, `(occurred_at DESC)`, partial `(actor_id, occurred_at DESC)`.
+- Decision history: `(application_id, created_at DESC)`, `(policy_version_id, created_at DESC)`, `(client_id, created_at DESC)`, plus Phase 2 composite indexes `(product_code, created_at DESC)`, `(final_decision, created_at DESC)`, `(created_at DESC, id DESC)`.
+- Audit events: `(aggregate_type, aggregate_id, occurred_at)`, `(occurred_at DESC)`, partial `(actor_id, occurred_at DESC)`, plus Phase 2 composite indexes `(action, occurred_at DESC)`, `(occurred_at DESC, seq DESC)`.
+- Identity sessions & API clients (Phase 3): `revoked_tokens (expires_at)`, partial `refresh_tokens (user_id, expires_at DESC) WHERE revoked_at IS NULL`, partial unique `api_clients (secondary_key_prefix) WHERE secondary_key_prefix IS NOT NULL`, `api_client_products (product_code)`.
 
-**Do not create an index for every JSONB field without a real query.** After volume grows, consider time-based partitioning on decision audit/runs, based on measurements.
+**Do not create an index for every JSONB field without a real query.** Phase 2 (`20261211000001`, ADR 0031) added monthly range-partitioned archive tables (`audit.events_archive`, `decision.runs_archive`) and `audit.ensure_monthly_partition(regclass, date)` for time-based partitioning.
 
 ### 7.4 Audit & PII
 
@@ -981,7 +983,7 @@ Status: implemented on branch `feature/RF-014-decision-api`, on top of RF-013. F
 
 **Error mapping (Section 10.5, 13.4).** 401 `UNAUTHENTICATED`; 403 `FORBIDDEN`; 404 `PRODUCT_NOT_FOUND`; 409 `POLICY_NOT_ACTIVE` (product inactive or without an active version); 422 `INPUT_VALIDATION_ERROR`; 500 `POLICY_CONFIGURATION_ERROR` (unsupported snapshot, policy that cannot be compiled, value outside all bins or matrix rows) and `EVALUATION_ERROR` (missing fact, division by zero); 500 `INTERNAL_ERROR` for other failures. A technical failure never becomes `REJECT`, and an error response contains no decision. The cause appears only in `error.log`.
 
-**Not present yet (intentional).** *(Run and trace storage, `decision_id`, `GET /decisions/{decision_id}`, `Idempotency-Key`, and locking of duplicate requests were added in RF-015, Section 10.10.)* The compiled policy cache was added in RF-016 (Section 10.11; before that, every request parsed and compiled the snapshot). A per-product limit for API consumers (needs `api_clients`). Real publish (RF-018 to RF-020).
+**Not present yet at RF-014 (historical).** *(Run and trace storage, `decision_id`, `GET /decisions/{decision_id}`, `Idempotency-Key`, and locking of duplicate requests were added in RF-015; compiled policy cache in RF-016; real publish in RF-018..RF-020; scoped `api_clients` and per-product limits in Phase 3, ADR 0032.)*
 
 ### 10.10 Decision persistence and idempotency implementation (RF-015)
 
@@ -1003,9 +1005,9 @@ An insert trigger on `runs` makes sure `policy_checksum` equals the checksum of 
 
 **What is not stored.** Invalid input, an unknown product, no active policy, and a technical failure roll back the transaction together with its key claim, so the key stays free and a corrected retry is evaluated. The statuses `RECEIVED` and `FAILED` (Section 10.5) are states inside the transaction or in the error response, not rows.
 
-**Contract.** `Idempotency-Key` is required (`422`, field `Idempotency-Key`). The evaluation response adds `decision_id` (UUID) and `created_at`. `GET /decisions/{decision_id}` (permission `decision:read`) returns the same response. A consumer reads only decisions of its own requests, an auditor reads all, and anyone else gets 404 `DECISION_NOT_FOUND`. `api_client_id` is the authenticated user's id until `api_clients` exists.
+**Contract.** `Idempotency-Key` is required (`422`, field `Idempotency-Key`). The evaluation response adds `decision_id` (UUID) and `created_at`. `GET /decisions/{decision_id}` (permission `decision:read`) returns the same response. A consumer reads only decisions of its own requests, an auditor reads all, and anyone else gets 404 `DECISION_NOT_FOUND`. *(Phase 3, ADR 0032, added scoped `identity.api_clients` + `identity.api_client_products` and caller-scoped `GET /decisions`.)*
 
-**Not present yet (intentional).** Retention and partitioning (Section 7.3), searching decisions by application (only the index exists), audit events (RF-022), and a per-product limit for consumers. The policy cache was added in RF-016 (Section 10.11).
+**Not present yet at RF-015 (historical).** Retention policy (Section 7.4). *(Monthly range-partitioned archive tables were added in Phase 2 / ADR 0031; audit search in RF-022; scoped API clients with per-product limits in Phase 3 / ADR 0032; policy cache in RF-016.)*
 
 ### 10.11 Compiled policy cache implementation (RF-016)
 
@@ -1335,11 +1337,13 @@ These operations are not in the planning table. Section 11.3 asks for workflow c
 
 | Method | Absolute path | Auth / Permission |
 |---|---|---|
-| `GET` | `/metrics` | Bearer + `metrics:read` (Admin only); process metrics in Prometheus text format; outside `/api/v1` like `/health/*` |
+| `GET` | `/metrics` | Bearer + `metrics:read` (`ADMIN` at RF-023; `ADMIN` or `METRICS_SCRAPER` since Phase 2 / ADR 0031); process metrics in Prometheus text format; outside `/api/v1` like `/health/*` |
 
 The login, evaluate, simulate, validate, diff, and review operations can now also answer `429 RATE_LIMITED` (with `Retry-After`). Evaluate can answer `503 SERVICE_BUSY` for a duplicate that waits too long. Approval actions can answer `409 APPROVAL_STATE_CONFLICT`.
 
-**Next targets (planned, not automatically live):** no new HTTP operations are planned from the current backlog. New operations are added to `openapi.yaml` **only in the related implementation ticket**.
+**Phase 3 additions (PR #27, ADR 0032, `v1.0.0`):** 16 additional operations bringing OpenAPI 3.1, Swagger UI, and the Postman Collection to **62 operations** total: `POST /api/v1/auth/refresh`, `POST /api/v1/auth/logout`, 6 user/role/scope routes under `/api/v1/users*` (`user:manage`), 6 scoped API client routes under `/api/v1/api-clients*` (`user:manage`), `GET /api/v1/decisions` (`decision:read`), and `POST /api/v1/policy-versions/{version_id}/backtest` (`policy:simulate`).
+
+**Next targets (planned, not automatically live):** new operations are added to `openapi.yaml` **only in the related implementation ticket**.
 
 For every operation, you must update **OpenAPI 3.1 → Swagger UI → Postman Collection** in the same PR. The OpenAPI document covers pagination, security per permission, the standard error shape, `X-Request-ID`, `Idempotency-Key` where applicable, and validation messages. Postman is produced with the generator in Section 5.6. Do not mix planned endpoints with endpoints that are already live.
 
@@ -1534,7 +1538,7 @@ Four JSON-lines files in `storage/logs` (also to stdout when `LOG_PRINT=true`), 
 | Setting | Dev/test (Compose) | Release image (`Dockerfile`) |
 |---|---|---|
 | `LOG_HTTP_BODIES` | `true` (synthetic data, for debugging) | `false`: headers and metadata only |
-| `LOG_FILES` | `true`: four files in `storage/logs`, rotated by size since OPS-02 (`LOG_MAX_FILE_MB` 20, `LOG_MAX_FILES` 3, at most about 320 MB) | `false`: the four structured files are not written; only the daily Goravel framework log (`goravel-*.log`) |
+| `LOG_FILES` | `true`: four files in `storage/logs`, rotated by size since OPS-02 (`LOG_MAX_FILE_MB` 20, `LOG_MAX_FILES` 3, at most about 320 MB) | `false`: no structured log files written and Goravel's `stack` channel switches to JSON stdout (Phase 2, ADR 0031) |
 | `LOG_PRINT` | `false` | `true`: all entries go to stdout (`docker logs`) |
 
 **Bodies that are never logged (M3 review).** Requests and responses of the `/api/v1/decisions...` routes carry the applicant's financial data and the resulting decision. Redaction based on key names does not recognize values such as `monthly_income`, and the data dictionary is configurable. So the whole body of those routes is replaced with `{"_omitted":"sensitive_route"}` (`logging.BodyWithheld`), even when `LOG_HTTP_BODIES=true`. Still logged: caller, route, status, duration, `requestID`. This list is a deny list. Since RF-017 it also withholds `/api/v1/policy-versions/{id}/simulate` (Section 10.12), and any later route that accepts applicant data must be added (`docs/BACKLOG.md` SEC-04).
@@ -1544,7 +1548,7 @@ Four JSON-lines files in `storage/logs` (also to stdout when `LOG_PRINT=true`), 
 
 Status: implemented on branch `feature/RF-023-observability-security`, on top of RF-022. Full decision: `docs/adr/0024-observability-and-rate-limits.md`. It carries out Sections 15.1, 15.2, and 15.3.
 
-**Metrics.** `GET /metrics` (outside `/api/v1`, like `/health/*`; Bearer + permission `metrics:read`, `ADMIN` only) returns Prometheus text format 0.0.4 from `app/platform/metrics`, with no dependency. It contains: `riskforge_http_requests_total{module,code}` and `riskforge_http_request_duration_seconds{module}` for every request (including 401, 403, 404, 408, 422, 429, 500); `riskforge_decision_requests_total{outcome}` and `riskforge_decision_duration_seconds{outcome}` with the outcomes `APPROVE`, `REFER`, `REJECT`, `replayed`, and one value per failure (`input_error`, `product_not_found`, `policy_not_active`, `idempotency_conflict`, `busy`, `policy_error`, `evaluation_error`, `error`; a failure is never counted as `REJECT`); `riskforge_approval_actions_total{action}` and `riskforge_policy_publish_total` (counted after commit); policy cache statistics `riskforge_policy_cache_{hits,misses,loads,waits}_total` and `_entries`; `riskforge_rate_limited_total{limiter}`; and uptime, goroutines, and heap. Labels come only from a fixed set. There are no ids, usernames, or applicant data, and a single metric stops at 200 label combinations.
+**Metrics.** `GET /metrics` (outside `/api/v1`, like `/health/*`; Bearer + permission `metrics:read`, `ADMIN` or `METRICS_SCRAPER` since Phase 2) returns Prometheus text format 0.0.4 from `app/platform/metrics`, with no dependency. It contains: `riskforge_http_requests_total{module,code}` and `riskforge_http_request_duration_seconds{module}` for every request (including 401, 403, 404, 408, 422, 429, 500); `riskforge_decision_requests_total{outcome}` and `riskforge_decision_duration_seconds{outcome}` with the outcomes `APPROVE`, `REFER`, `REJECT`, `replayed`, and one value per failure (`input_error`, `product_not_found`, `policy_not_active`, `idempotency_conflict`, `busy`, `policy_error`, `evaluation_error`, `error`; a failure is never counted as `REJECT`); `riskforge_approval_actions_total{action}` and `riskforge_policy_publish_total` (counted after commit); policy cache statistics `riskforge_policy_cache_{hits,misses,loads,waits}_total` and `_entries`; `riskforge_rate_limited_total{limiter}`; and uptime, goroutines, and heap. Labels come only from a fixed set. There are no ids, usernames, or applicant data, and a single metric stops at 200 label combinations.
 
 **Rate limit.** An in-memory token bucket per process (`app/platform/ratelimit`, middleware `RateLimit`) after `Authenticate` and before the permission check: `login` per client address (30/minute, burst 10), `POST /decisions/evaluate` per user (1200/minute, burst 100), and `simulate`, `validate`, `diff`, `review` per user, sharing one budget (60/minute, burst 20). A rejection is `429 RATE_LIMITED` with `Retry-After`. The `RATE_LIMIT_*` settings (`config/ratelimit.go`, `.env.example`) are validated at start. `RATE_LIMIT_ENABLED=false` turns everything off. The table is limited to 100,000 clients. With multiple instances, the budget applies per instance.
 
@@ -1613,7 +1617,7 @@ Status: implemented on branch `feature/RF-025-ci-cd-local-run`, on top of RF-024
 
 **API documentation coverage.** Besides `(METHOD, path)` parity, the contract tests check: a unique `operationId` in lower camel case, a unique summary (the Postman request name), one declared tag per operation (the collection folder), a collection name and folders equal to the spec, `401`/`403`/`408`/`500` responses on protected operations, and `429` on limited operations (`tests/feature/api_contract_documentation_test.go`).
 
-**Migrations.** `migration-check.sh` proves that 18 migrations can go up, go down one step at a time (every step must run and change the schema fingerprint), leave no application objects behind, go up again to the same schema, and that `migrate:reset` followed by `migrate` gives the same schema (closes M4-TOOL-03).
+**Migrations.** `migration-check.sh` proves that all registered migrations (18 at RF-025; 22 as of Phase 3) can go up, go down one step at a time (every step must run and change the schema fingerprint), leave no application objects behind, go up again to the same schema, and that `migrate:reset` followed by `migrate` gives the same schema (closes M4-TOOL-03).
 
 **Release image.** `image-check.sh` builds the `Dockerfile` and checks the contents (no `.env`, `api/`, Swagger UI, or sources), a non-root user, a failing start status when docs are enabled in production, `APP_KEY` is missing, or the configuration is incomplete (without printing secrets), migration with the image binary, readiness, `/swagger` and `/openapi.yaml` absent, security headers, `/metrics` needing a token, logs to stdout without files, and a clean stop on SIGTERM. This check found that Goravel exits with status 0 when `APP_KEY` is missing. The `app/preflight` package now refuses to start with status 1 (Section 15.2).
 
@@ -1625,7 +1629,7 @@ Status: implemented on branch `feature/RF-025-ci-cd-local-run`, on top of RF-024
 
 ### 16.5 Developer experience and demo (RF-026)
 Status: implemented on branch `feature/RF-026-developer-experience-demo`, on top of RF-025. Full decision: `docs/adr/0027-demo-and-developer-experience.md`. Guide: `docs/DEMO.md`. There is no API contract change (OpenAPI stays at 0.20.1, 46 operations) and no application code change.
-**Demo.** `scripts/demo.sh --project rf-live-<name>` creates a new Compose project with a new database, runs migrate and seed, then runs a twelve-step story with synthetic data: login for six roles, the active `KTA_DEMO` policy, five applicants (approve, refer, two rejects, invalid input), idempotency replay, a policy draft that raises the minimum age to 30, simulation, a diff with the impact on golden cases, submit, two-tier approval, the next decision with the new policy (the same applicant is now rejected, the old decision stays APPROVE), the audit trail, and metrics. Each step checks its result and stops the script if it differs. The result of one run is in `docs/DEMO.md`.
+**Demo.** `scripts/demo.sh --project rf-live-<name>` creates a new Compose project with a new database, runs migrate and seed, then runs a twelve-step story with synthetic data: login for the six demo accounts (five roles, two approver scopes), the active `KTA_DEMO` policy, five applicants (approve, refer, two rejects, invalid input), idempotency replay, a policy draft that raises the minimum age to 30, simulation, a diff with the impact on golden cases, submit, two-tier approval, the next decision with the new policy (the same applicant is now rejected, the old decision stays APPROVE), the audit trail, and metrics. Each step checks its result and stops the script if it differs. The result of one run is in `docs/DEMO.md`.
 **Synthetic fixtures.** `scripts/demo/applications/*.json` (five files, the full body of `POST /decisions/evaluate`, with no personal data). The test `TestDemoFixturesGetTheirDocumentedOutcome` (`tests/feature/demo_fixtures_test.go`) ensures that each file gets the outcome written in `docs/DEMO.md` and that there are no orphan files.
 **Documentation.** The README ("See it work" section, status and roadmap), `docs/DEMO.md`, a flow diagram from change to verified release in `docs/ARCHITECTURE.md`, stale "planned" markers removed, `docs/SCRIPTS.md`, and the index `docs/README.md`.
 **Not yet present (deliberate).** Screenshots (replaced by real API output), `demo.sh` as a CI gate (`e2e.sh` already proves the same flow), an automatic check that `docs/DEMO.md` matches the script output, Mermaid rendering of the new diagram (the `mermaid-cli` image cannot be downloaded from this machine).

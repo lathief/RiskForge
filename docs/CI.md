@@ -4,7 +4,7 @@ What the pipeline checks, how to run the same checks on your machine, and what t
 
 ## The idea
 
-Every check is a script in `scripts/`. The workflow only calls those scripts, one per job, and `./scripts/ci.sh` calls the same scripts one after the other. So there is nothing to learn about the pipeline that is not already in [SCRIPTS.md](SCRIPTS.md), and a red job is reproduced by the command written in it.
+Every check except `lint` (`golangci-lint` with `.golangci.yml`) is a script in `scripts/`. The workflow runs those scripts one per job, and `./scripts/ci.sh` runs the core local script gates (`docs`, `contract`, `migrations`, `tests`, `e2e`, `image`, `vuln`, plus optional `vulnimage`) one after the other; `lint`, `coverage` (`./scripts/coverage.sh --min-coverage 85`), and `security` (`./scripts/security-check.sh`) are run directly with their own commands. So there is nothing to learn about the pipeline that is not already in [SCRIPTS.md](SCRIPTS.md), and a red job is reproduced by the command written in it.
 
 Every gate that needs a database makes its own Compose project with a new PostgreSQL, named after the run (`rf-test-ci-<run>-<gate>`, `rf-live-ci-<run>`), and removes it with `down -v` on that project only. Nothing is shared between jobs or runs, nothing is pushed or deployed, and no job has a secret or write access to the repository.
 
@@ -30,7 +30,7 @@ The jobs run in parallel. Make the status `CI passed` the required check of the 
 ## Run it on your machine
 
 ```sh
-./scripts/ci.sh                       # all gates except the Trivy image scan (--only vulnimage), about 45 minutes
+./scripts/ci.sh                       # core script gates (excludes lint, coverage, security, and default vulnimage)
 ./scripts/ci.sh --quick               # without the repeated concurrency run
 ./scripts/ci.sh --only docs,contract  # the quick ones, a few minutes
 ./scripts/ci.sh --skip vuln,image     # without the gates that need the network
@@ -45,12 +45,16 @@ Before a pull request: `./scripts/ci.sh --quick` and paste its summary into the 
 | Job | First thing to look at |
 |---|---|
 | `docs` | The `file:line` of each problem. A renamed script or file leaves stale text; fix the text, not the checker. A name that must stay in a guide because it was renamed goes in `HISTORICAL` of `scripts/check-docs.js`. |
+| `lint` | The `file:line` and linter name (including `gosec` rules) reported by `golangci-lint` under `.golangci.yml`. |
 | `contract` | The lint output, or `generate-postman.sh` and `git diff api/postman`. If you changed `openapi.yaml`, run `./scripts/generate-postman.sh` and commit the collection; never edit it by hand. |
 | `migrations` | The line that starts with `FAIL`. A rollback step that "changed nothing" means a `Down()` that does not undo its `Up()`. |
 | `tests` | The summary names the step. The full output is the artifact `test-output` (`*.log.full`, `*.log.conc`). A data race or a timeout in `TestLoggingTestSuite` on a laptop can be caused by a huge `storage/logs` (structured logs now rotate by size since OPS-02, though Goravel's daily `goravel-YYYY-MM-DD.log` does not). |
-| `e2e` | The first `FAIL [M#] name: got X, want Y` and the body under it. |
+| `coverage` | The combined total vs `--min-coverage 85` printed by `./scripts/coverage.sh`; add unit or feature tests for the under-covered package. |
+| `security` | The first `FAIL` line from `scripts/security/probe.js` (token, RBAC, injection, header, CORS, XFF, or redaction check). |
+| `e2e` | The first `FAIL [M#] name: got X, want Y` and the body under it, or any `FAIL` line in the Postman smoke output (`scripts/postman/smoke-check.js`). |
 | `image` | The `FAIL:` line. `startup_failed` events appear in `docker logs` (stderr for the missing-key preflight, stdout for `ValidateConfig`). |
 | `vulnerabilities` | The new advisory with its traces. Raise the dependency, or add the finding to `scripts/vuln-baseline.txt` with the reason and the work that removes it. |
+| `vulnerabilities-image` | Either the `govulncheck` error/new advisory or Trivy's fixed HIGH/CRITICAL OS package table (exit code 10 -> 1; mirror/network error -> 2). |
 
 ## Vulnerabilities: the baseline
 The first `govulncheck` scan of this repository (RF-025) found 26 reachable vulnerabilities. Raising indirect dependencies within their release line (pgx, x/text, x/net, x/crypto, grpc, brotli, compress) removed 9. The M5 validation moved to Go 1.26.11 and `x/net` v0.63.0, which removed the 13 in the standard library and `x/net`, and raised OpenTelemetry to v1.46.0, which removed one more ([ADR 0029](adr/0029-go-1-26-and-module-path.md)). The 3 left are in `scripts/vuln-baseline.txt`, each with its reason:
@@ -60,7 +64,7 @@ The pipeline blocks new findings and keeps these visible. Dependabot opens the p
 
 **Interactive API Docs (GitHub Pages).** `.github/workflows/pages.yml` builds a static Redoc bundle from `api/openapi/openapi.yaml` using digest-pinned `redocly/cli:2.79.0` on pushes to `main` (and `workflow_dispatch`) and publishes it to GitHub Pages.
 
-**Release provenance (GHCR + SBOM + Cosign).** `.github/workflows/release.yml` runs on semantic version tags (`v*.*.*`) and `workflow_dispatch`: it builds and pushes the distroless image to `ghcr.io/<owner>/riskforge` with BuildKit provenance, generates an SPDX JSON SBOM (`anchore/sbom-action`), uploads it as a 90-day artifact, and signs both the image digest and the SBOM attestation with keyless Cosign OIDC (`sigstore/cosign-installer`).
+**Release provenance (GHCR + SBOM + Cosign).** `.github/workflows/release.yml` runs on semantic version tags (`v*.*.*`) and `workflow_dispatch`: it lowercases `$GITHUB_REPOSITORY` for OCI references, builds and pushes the distroless image to `ghcr.io/<owner>/riskforge` with BuildKit provenance, generates an SPDX JSON SBOM (`anchore/sbom-action`), uploads it as a 90-day artifact, and signs both the image digest and the SBOM attestation with keyless Cosign OIDC (`sigstore/cosign-installer`, pinned to `v4.1.4`).
 
 **Weekly scan (OPS-05, REL-15).** `.github/workflows/scheduled-scan.yml` runs the two vulnerability jobs every Monday at 03:17 UTC, and on demand (`workflow_dispatch`), with `./scripts/vuln-check.sh --strict-baseline`. Without the flag a line of the baseline that the scan no longer finds is only printed; with it the run fails, so an upstream fix (a Goravel release that removes SEC-15) is noticed within a week and the line is deleted. It is a separate workflow so that `ci.yml` and the status `CI passed` stay as they are. A red scheduled run blocks nothing; it is a notice to the repository owner, who reruns `./scripts/vuln-check.sh --strict-baseline` locally and fixes the dependency or the baseline in a pull request.
 
@@ -79,4 +83,4 @@ The pipeline blocks new findings and keeps these visible. Dependabot opens the p
 
 ## Pinning
 
-Container base images across `Dockerfile`, `.github/workflows/ci.yml`, `.github/workflows/pages.yml`, `.github/workflows/scheduled-scan.yml`, and `scripts/security-check.sh` are pinned by `@sha256:` digest (`golang:1.26-bookworm`, `golang:1.26-alpine`, `gcr.io/distroless/static-debian12:nonroot`, `postgres:18`, `aquasec/trivy:0.58.1`, `rhysd/actionlint:1.7.7`, `redocly/cli:2.79.0`, `node:22-alpine`). Core GitHub Actions (`actions/checkout`, `actions/upload-artifact`) are pinned by commit SHA and `govulncheck` to `v1.11.0`. Dependabot proposes the updates.
+Container base images across `Dockerfile`, `.github/workflows/ci.yml`, `.github/workflows/pages.yml`, `.github/workflows/scheduled-scan.yml`, and the Node-based tooling scripts (`scripts/*.sh`) are pinned by `@sha256:` digest (`golang:1.26-bookworm`, `golang:1.26-alpine`, `gcr.io/distroless/static-debian12`, `postgres:18`, `aquasec/trivy:0.58.1`, `rhysd/actionlint:1.7.7`, `redocly/cli:2.79.0`, `node:22-alpine`). Core GitHub Actions (`actions/checkout`, `actions/upload-artifact`, and `sigstore/cosign-installer` `v4.1.4` in `.github/workflows/release.yml`) are pinned by commit SHA and `govulncheck` to `v1.11.0`. Dependabot proposes the updates.
