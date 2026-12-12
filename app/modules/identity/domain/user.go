@@ -1,5 +1,7 @@
 package domain
 
+import "time"
+
 // User is the stored identity. PasswordHash never leaves the identity module.
 type User struct {
 	ID           string
@@ -8,7 +10,13 @@ type User struct {
 	Active       bool
 	Roles        []Role
 	// ApprovalScopes narrow the approver role (SYSTEM_DESIGN.md 11.1, RF-019).
-	ApprovalScopes []ApprovalScope
+	ApprovalScopes      []ApprovalScope
+	TokenVersion        int64
+	TokensValidAfter    *time.Time
+	FailedLoginAttempts int
+	LockedUntil         *time.Time
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
 }
 
 // Principal is the authenticated caller attached to a request. It carries no credentials.
@@ -19,6 +27,7 @@ type Principal struct {
 	Username       string
 	Roles          []Role
 	ApprovalScopes []ApprovalScope
+	TokenVersion   int64
 }
 
 // HasApprovalScope reports whether the principal holds the approval scope.
@@ -62,5 +71,5 @@ func (u User) Principal() Principal {
 	copy(roles, u.Roles)
 	scopes := make([]ApprovalScope, len(u.ApprovalScopes))
 	copy(scopes, u.ApprovalScopes)
-	return Principal{UserID: u.ID, Username: u.Username, Roles: roles, ApprovalScopes: scopes}
+	return Principal{UserID: u.ID, Username: u.Username, Roles: roles, ApprovalScopes: scopes, TokenVersion: u.TokenVersion}
 }

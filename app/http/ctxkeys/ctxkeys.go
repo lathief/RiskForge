@@ -11,4 +11,10 @@ const (
 	Module = logging.ModuleKey
 	// Principal holds the authenticated caller (domain.Principal).
 	Principal = "principal"
+	// ActorID holds the authenticated user ID (string) for cross-cutting audit trails.
+	ActorID = logging.ActorIDKey
+	// TokenID holds the verified access token identifier (jti or hash) for revocation.
+	TokenID = "token_id"
+	// TokenExpiresAt holds the expiry timestamp (time.Time) of the verified access token.
+	TokenExpiresAt = "token_expires_at"
 )

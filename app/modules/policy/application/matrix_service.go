@@ -88,7 +88,9 @@ func (s *PolicyService) ReplaceMatrix(ctx context.Context, versionID string, row
 			return err
 		}
 		view = newMatrixView(updated, next, sc)
-		return nil
+		return s.recordDraftAudit(ctx, "POLICY_DRAFT_UPDATED", versionID, "", map[string]any{
+			"component": "decision_matrix", "row_count": len(next),
+		})
 	})
 	if err != nil {
 		return MatrixView{}, err
@@ -117,6 +119,11 @@ func (s *PolicyService) RemoveMatrix(ctx context.Context, versionID string) erro
 		if err := s.repo.ReplaceMatrix(ctx, versionID, nil); err != nil {
 			return err
 		}
-		return s.repo.TouchDraft(ctx, versionID)
+		if err := s.repo.TouchDraft(ctx, versionID); err != nil {
+			return err
+		}
+		return s.recordDraftAudit(ctx, "POLICY_DRAFT_UPDATED", versionID, "", map[string]any{
+			"component": "decision_matrix", "removed": true,
+		})
 	})
 }

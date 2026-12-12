@@ -64,7 +64,12 @@ func (s *PolicyService) ReplaceScorecard(ctx context.Context, versionID string, 
 		}
 		sc = next
 		out, err = s.repo.FindVersion(ctx, versionID, false)
-		return err
+		if err != nil {
+			return err
+		}
+		return s.recordDraftAudit(ctx, "POLICY_DRAFT_UPDATED", versionID, "", map[string]any{
+			"component": "scorecard", "characteristic_count": len(next.Characteristics),
+		})
 	})
 	if err != nil {
 		return domain.Version{}, nil, err
@@ -93,6 +98,11 @@ func (s *PolicyService) RemoveScorecard(ctx context.Context, versionID string) e
 		if err := s.repo.ReplaceScorecard(ctx, versionID, nil); err != nil {
 			return err
 		}
-		return s.repo.TouchDraft(ctx, versionID)
+		if err := s.repo.TouchDraft(ctx, versionID); err != nil {
+			return err
+		}
+		return s.recordDraftAudit(ctx, "POLICY_DRAFT_UPDATED", versionID, "", map[string]any{
+			"component": "scorecard", "removed": true,
+		})
 	})
 }

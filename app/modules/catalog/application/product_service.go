@@ -6,8 +6,12 @@ import (
 	"errors"
 
 	"github.com/lathief/RiskForge/app/modules/catalog/domain"
+	"github.com/lathief/RiskForge/app/platform/logging"
 	"github.com/lathief/RiskForge/app/platform/tx"
 )
+
+// AuditFunc records one catalog domain event in the caller's transaction.
+type AuditFunc func(ctx context.Context, action, aggregateType, aggregateID, actorID string, data map[string]any) error
 
 var (
 	ErrProductNotFound = errors.New("product not found")
@@ -48,12 +52,19 @@ type ProductRepository interface {
 }
 
 type ProductService struct {
-	repo ProductRepository
-	tx   tx.Manager
+	repo  ProductRepository
+	tx    tx.Manager
+	audit AuditFunc
 }
 
 func NewProductService(repo ProductRepository, txm tx.Manager) *ProductService {
 	return &ProductService{repo: repo, tx: txm}
+}
+
+// WithAudit attaches an append-only audit recorder invoked inside product mutations.
+func (s *ProductService) WithAudit(fn AuditFunc) *ProductService {
+	s.audit = fn
+	return s
 }
 
 // Create validates and stores a new product.
@@ -62,7 +73,20 @@ func (s *ProductService) Create(ctx context.Context, code, name, description str
 	if err != nil {
 		return domain.Product{}, err
 	}
-	return s.repo.Insert(ctx, p)
+	if s.audit == nil {
+		return s.repo.Insert(ctx, p)
+	}
+	var out domain.Product
+	err = s.tx.WithinTransaction(ctx, func(ctx context.Context) error {
+		var err error
+		out, err = s.repo.Insert(ctx, p)
+		if err != nil {
+			return err
+		}
+		return s.audit(ctx, "PRODUCT_CREATED", "PRODUCT", out.Code, logging.ActorIDFrom(ctx),
+			map[string]any{"product_id": out.ID, "status": string(out.Status)})
+	})
+	return out, err
 }
 
 // Get returns the product with the code.
@@ -90,7 +114,14 @@ func (s *ProductService) Update(ctx context.Context, code string, c domain.Chang
 			return err
 		}
 		out, err = s.repo.Update(ctx, next)
-		return err
+		if err != nil {
+			return err
+		}
+		if s.audit != nil {
+			return s.audit(ctx, "PRODUCT_UPDATED", "PRODUCT", out.Code, logging.ActorIDFrom(ctx),
+				map[string]any{"product_id": out.ID, "status": string(out.Status)})
+		}
+		return nil
 	})
 	return out, err
 }

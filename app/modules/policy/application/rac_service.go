@@ -74,7 +74,12 @@ func (s *PolicyService) ReplaceRules(ctx context.Context, versionID string, inpu
 		}
 		rules = next
 		out, err = s.repo.FindVersion(ctx, versionID, false)
-		return err
+		if err != nil {
+			return err
+		}
+		return s.recordDraftAudit(ctx, "POLICY_DRAFT_UPDATED", versionID, "", map[string]any{
+			"component": "rac_rules", "rule_count": len(next),
+		})
 	})
 	if err != nil {
 		return domain.Version{}, nil, err

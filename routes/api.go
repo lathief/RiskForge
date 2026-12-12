@@ -88,21 +88,50 @@ func Api() {
 		facades.Route().Middleware(docsModule).Get("/openapi.yaml", docs.Spec)
 	}
 
+	auditDB := dbManager.WithModule(moduleAudit)
+	auditRecorder := auditapp.NewRecorder(auditinfra.NewEventRepository(auditDB))
+	recordAudit := func(ctx context.Context, action, aggregateType, aggregateID, actorID string, data map[string]any) error {
+		return auditRecorder.Record(ctx, auditapp.Event{
+			Action: action, AggregateType: aggregateType, AggregateID: aggregateID, ActorID: actorID, Data: data,
+		})
+	}
+	middleware.SetAccessDeniedHook(func(ctx context.Context, actorID, method, path, required string) {
+		aggID := method + " " + path
+		if len(aggID) > 64 {
+			aggID = aggID[:64]
+		}
+		_ = auditRecorder.Record(ctx, auditapp.Event{
+			Action: "ACCESS_DENIED", AggregateType: "ACCESS_CONTROL", AggregateID: aggID, ActorID: actorID,
+			Data: map[string]any{"method": method, "path": path, "required_permission": required},
+		})
+	})
+
 	// One shared hasher: its semaphore bounds password hashing across all requests.
 	hasher := identityinfra.NewPasswordHasher(
 		facades.Hash(),
 		facades.Config().GetInt("hashing.limits.max_concurrent", 0),
 		time.Duration(facades.Config().GetInt("hashing.limits.queue_timeout_ms", 1000))*time.Millisecond,
 	)
-	authService := identityapp.NewAuthService(identityinfra.NewUserRepository(dbManager.WithModule(moduleIdentity)), hasher)
+	identityDB := dbManager.WithModule(moduleIdentity)
+	userRepo := identityinfra.NewUserRepository(identityDB)
+	identityAudit := identityinfra.NewAuditLog(auditRecorder)
+	authService := identityapp.NewAuthService(userRepo, hasher).
+		WithSessions(userRepo, identityDB).
+		WithAudit(identityAudit).
+		WithLockout(identityapp.LockoutConfig{
+			Threshold:    facades.Config().GetInt("auth.lockout.threshold", 5),
+			BaseDuration: time.Duration(facades.Config().GetInt("auth.lockout.base_seconds", 30)) * time.Second,
+			MaxDuration:  time.Duration(facades.Config().GetInt("auth.lockout.max_seconds", 900)) * time.Second,
+		})
 	authController := controllers.NewAuthController(authService)
+	userController := controllers.NewUserController(identityapp.NewUserService(userRepo, hasher, identityDB, identityAudit))
 	authenticate := middleware.NewAuthenticate(authService)
 
 	catalogDB := dbManager.WithModule(moduleCatalog)
-	catalogService := catalogapp.NewProductService(cataloginfra.NewProductRepository(catalogDB), catalogDB)
+	catalogService := catalogapp.NewProductService(cataloginfra.NewProductRepository(catalogDB), catalogDB).WithAudit(recordAudit)
 	productController := controllers.NewProductController(catalogService)
 	dictionaryDB := dbManager.WithModule(moduleDictionary)
-	dictionaryService := dictionaryapp.NewVariableService(dictionaryinfra.NewVariableRepository(dictionaryDB), dictionaryDB)
+	dictionaryService := dictionaryapp.NewVariableService(dictionaryinfra.NewVariableRepository(dictionaryDB), dictionaryDB).WithAudit(recordAudit)
 	dictionaryController := controllers.NewDictionaryController(dictionaryService)
 	canReadDictionary := middleware.NewRequirePermission(domain.PermDictionaryRead)
 	canWriteDictionary := middleware.NewRequirePermission(domain.PermDictionaryWrite)
@@ -112,7 +141,7 @@ func Api() {
 		policyinfra.NewCatalogProducts(catalogService),
 		policyinfra.NewDictionaryVersions(dictionaryService),
 		policyDB,
-	)
+	).WithAudit(recordAudit)
 	policyController := controllers.NewPolicyController(policyService)
 	// Decision API (RF-014, RF-015): reads the active policy through the policy module and
 	// stores decisions in the decision schema, one transaction per request.
@@ -125,7 +154,6 @@ func Api() {
 			decisioninfra.NewDecisionRepository(decisionDB), decisionDB))
 	// Audit search (RF-022): the auditor reads the event log and the decision history. Both
 	// only read, so they share the audit module's database manager.
-	auditDB := dbManager.WithModule(moduleAudit)
 	auditController := controllers.NewAuditController(
 		auditapp.NewSearchService(auditinfra.NewEventSearch(auditDB)),
 		decisionapp.NewHistoryService(decisioninfra.NewDecisionRepository(auditDB)))
@@ -158,6 +186,7 @@ func Api() {
 	canSubmitPolicies := middleware.NewRequirePermission(domain.PermPolicySubmit)
 	canReadAudit := middleware.NewRequirePermission(domain.PermAuditRead)
 	canReadMetrics := middleware.NewRequirePermission(domain.PermMetricsRead)
+	canManageUsers := middleware.NewRequirePermission(domain.PermUserManage)
 	canReadProducts := middleware.NewRequirePermission(domain.PermProductRead)
 	canWriteProducts := middleware.NewRequirePermission(domain.PermProductWrite)
 
@@ -176,7 +205,16 @@ func Api() {
 
 	facades.Route().Prefix("/api/v1").Group(func(router route.Router) {
 		router.Middleware(identity, loginLimit).Post("/auth/login", authController.Login)
+		router.Middleware(identity, loginLimit).Post("/auth/refresh", authController.Refresh)
+		router.Middleware(identity, authenticate).Post("/auth/logout", authController.Logout)
 		router.Middleware(identity, authenticate).Get("/auth/me", authController.Me)
+
+		router.Middleware(identity, authenticate, canManageUsers).Get("/users", userController.Index)
+		router.Middleware(identity, authenticate, canManageUsers).Post("/users", userController.Store)
+		router.Middleware(identity, authenticate, canManageUsers).Get("/users/{user_id}", userController.Show)
+		router.Middleware(identity, authenticate, canManageUsers).Patch("/users/{user_id}", userController.Update)
+		router.Middleware(identity, authenticate, canManageUsers).Put("/users/{user_id}/roles", userController.ReplaceRoles)
+		router.Middleware(identity, authenticate, canManageUsers).Put("/users/{user_id}/approval-scopes", userController.ReplaceApprovalScopes)
 
 		router.Middleware(catalog, authenticate, canReadProducts).Get("/products", productController.Index)
 		router.Middleware(catalog, authenticate, canReadProducts).Get("/products/{code}", productController.Show)

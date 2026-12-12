@@ -76,7 +76,12 @@ func (s *PolicyService) ReplaceTestCases(ctx context.Context, versionID string, 
 		}
 		cases = next
 		out, err = s.repo.FindVersion(ctx, versionID, false)
-		return err
+		if err != nil {
+			return err
+		}
+		return s.recordDraftAudit(ctx, "POLICY_DRAFT_UPDATED", versionID, "", map[string]any{
+			"component": "test_cases", "case_count": len(next),
+		})
 	})
 	if err != nil {
 		return domain.Version{}, nil, err

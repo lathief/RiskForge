@@ -33,13 +33,13 @@ func (m *Authenticate) Handle(ctx http.Context) {
 		return
 	}
 
-	userID, err := auth.Verify(ctx, token)
+	vt, err := auth.Verify(ctx, token)
 	if err != nil {
 		_ = responses.Unauthenticated(ctx).Abort()
 		return
 	}
 
-	principal, err := m.service.PrincipalByID(ctx.Context(), userID)
+	principal, err := m.service.PrincipalForToken(ctx.Context(), vt.UserID, vt.TokenID, vt.TokenVersion)
 	switch {
 	case errors.Is(err, application.ErrUnauthenticated):
 		_ = responses.Unauthenticated(ctx).Abort()
@@ -51,5 +51,8 @@ func (m *Authenticate) Handle(ctx http.Context) {
 	}
 
 	ctx.WithValue(ctxkeys.Principal, principal)
+	ctx.WithValue(ctxkeys.ActorID, principal.UserID)
+	ctx.WithValue(ctxkeys.TokenID, vt.TokenID)
+	ctx.WithValue(ctxkeys.TokenExpiresAt, vt.ExpiresAt)
 	ctx.Request().Next()
 }

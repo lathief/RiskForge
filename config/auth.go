@@ -40,5 +40,14 @@ func init() {
 				"driver": "orm",
 			},
 		},
+
+		// Per-account login lockout with exponential backoff (SEC-18).
+		// After lockout_threshold consecutive failed attempts, logins for that account
+		// are rejected for base_seconds * 2^(attempts-threshold), capped at max_seconds.
+		"lockout": map[string]any{
+			"threshold":    config.Env("AUTH_LOCKOUT_THRESHOLD", 5),
+			"base_seconds": config.Env("AUTH_LOCKOUT_BASE_SECONDS", 30),
+			"max_seconds":  config.Env("AUTH_LOCKOUT_MAX_SECONDS", 900),
+		},
 	})
 }
