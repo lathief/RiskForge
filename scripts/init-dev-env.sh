@@ -39,3 +39,16 @@ ensure_key DB_PASSWORD "$(rand_hex 24)"
 ensure_key JWT_SECRET "$(rand_hex 32)"
 # Shared password of the synthetic demo users. Read it from .env.dev when logging in.
 ensure_key DEMO_USER_PASSWORD "$(rand_hex 12)"
+# Host numeric UID/GID so compose.yaml runs the dev container without CAP_DAC_OVERRIDE.
+# On Linux/macOS (including GitHub Actions) this runs non-root matching the checkout owner;
+# on Windows Docker Desktop (Git Bash MSYS2), VirtioFS exposes NTFS mounts as 0:0 (0755).
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    ensure_key UID 0
+    ensure_key GID 0
+    ;;
+  *)
+    ensure_key UID "$(id -u)"
+    ensure_key GID "$(id -g)"
+    ;;
+esac

@@ -29,15 +29,23 @@ func (p *fakePolicy) Evaluate(applicant map[string]any) (Outcome, error) {
 }
 
 type fakeResolver struct {
-	policy  ResolvedPolicy
-	err     error
-	asked   []string
-	resolve int
+	mu           sync.Mutex
+	policy       ResolvedPolicy
+	err          error
+	asked        []string
+	resolve      int
+	inTxOnCall   bool
+	txActiveFunc func() bool
 }
 
 func (r *fakeResolver) ResolveActive(_ context.Context, productCode, scope string) (ResolvedPolicy, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.resolve++
 	r.asked = append(r.asked, productCode+"|"+scope)
+	if r.txActiveFunc != nil && r.txActiveFunc() {
+		r.inTxOnCall = true
+	}
 	return r.policy, r.err
 }
 
@@ -51,6 +59,7 @@ type memoryStore struct {
 	seq      int
 	saves    int
 	txs      int
+	inTx     bool
 }
 
 type storedRequest struct{ id, hash string }
@@ -63,12 +72,30 @@ func (m *memoryStore) WithinTransaction(ctx context.Context, fn func(ctx context
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.txs++
+	m.inTx = true
+	defer func() { m.inTx = false }()
 	req, runs, byReq, seq := cloneMap(m.requests), cloneMap(m.runs), cloneMap(m.byReq), m.seq
 	if err := fn(ctx); err != nil {
 		m.requests, m.runs, m.byReq, m.seq = req, runs, byReq, seq
 		return err
 	}
 	return nil
+}
+
+func (m *memoryStore) FindByKey(_ context.Context, clientID, key string) (Claim, *StoredDecision, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.requests[clientID+"|"+key]
+	if !ok {
+		return Claim{}, nil, false, nil
+	}
+	claim := Claim{RequestID: r.id, Owned: false, RequestHash: r.hash}
+	id, ok := m.byReq[r.id]
+	if !ok {
+		return claim, nil, true, nil
+	}
+	d := m.runs[id]
+	return claim, &d, true, nil
 }
 
 func cloneMap[V any](in map[string]V) map[string]V {
@@ -383,4 +410,22 @@ func TestConcurrentDuplicatesProduceOneDecision(t *testing.T) {
 	assert.Equal(t, 19, replays)
 	assert.Equal(t, 1, store.saves)
 	assert.Equal(t, 1, policy.calls)
+}
+
+func TestResolveActiveRunsOutsideTransactionAndReplaySkipsTransaction(t *testing.T) {
+	policy := approvingPolicy()
+	svc, resolver, store := newService(policy)
+	resolver.txActiveFunc = func() bool { return store.inTx }
+
+	first, err := svc.Evaluate(context.Background(), "client-1", "key-outside-tx", validRequest())
+	require.NoError(t, err)
+	assert.False(t, first.Replayed)
+	assert.False(t, resolver.inTxOnCall, "ResolveActive must not hold a DB transaction")
+	assert.Equal(t, 1, store.txs)
+
+	second, err := svc.Evaluate(context.Background(), "client-1", "key-outside-tx", validRequest())
+	require.NoError(t, err)
+	assert.True(t, second.Replayed)
+	assert.Equal(t, 1, store.txs, "fast-path replay must not open a transaction")
+	assert.Equal(t, 1, resolver.resolve, "fast-path replay must not resolve the policy")
 }

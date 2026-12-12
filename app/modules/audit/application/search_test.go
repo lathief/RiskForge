@@ -16,9 +16,9 @@ type fakeReader struct {
 	err   error
 }
 
-func (f *fakeReader) Search(_ context.Context, filter EventFilter) ([]EventRecord, int64, error) {
+func (f *fakeReader) Search(_ context.Context, filter EventFilter) ([]EventRecord, int64, string, error) {
 	f.got = filter
-	return f.items, int64(len(f.items)), f.err
+	return f.items, int64(len(f.items)), "", f.err
 }
 
 func TestEventsAppliesTheDefaults(t *testing.T) {
@@ -114,4 +114,24 @@ func TestReaderErrorsAreReturnedAsTheyAre(t *testing.T) {
 	boom := errors.New("database down")
 	_, err := NewSearchService(&fakeReader{err: boom}).Events(context.Background(), EventFilter{})
 	assert.ErrorIs(t, err, boom)
+}
+
+func TestEventCursorValidationAndRoundTrip(t *testing.T) {
+	ts := time.Date(2026, 12, 11, 10, 0, 0, 654321000, time.UTC)
+	token := EncodeEventCursor(ts, 42)
+	got, hasPos, err := DecodeEventCursor(token)
+	require.NoError(t, err)
+	assert.True(t, hasPos)
+	assert.Equal(t, ts, got.OccurredAt)
+	assert.Equal(t, int64(42), got.Seq)
+
+	_, hasPos, err = DecodeEventCursor(EventCursorStart)
+	require.NoError(t, err)
+	assert.False(t, hasPos)
+
+	r := &fakeReader{}
+	_, err = NewSearchService(r).Events(context.Background(), EventFilter{Cursor: "%%%bad%%%"})
+	var invalid *FilterError
+	require.ErrorAs(t, err, &invalid)
+	assert.Equal(t, []Issue{{Field: "cursor", Issue: "invalid_format"}}, invalid.Issues)
 }

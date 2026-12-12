@@ -2,7 +2,7 @@ package middleware
 
 import (
 	"strings"
-	"sync"
+	"sync/atomic"
 
 	"github.com/goravel/framework/contracts/http"
 
@@ -12,7 +12,7 @@ import (
 
 // InFlight is the process-wide limit on requests being handled at once. The API sets it from
 // HTTP_MAX_IN_FLIGHT when the routes are registered; tests change it with SetLimit.
-var InFlight = &Gate{limit: DefaultMaxInFlight}
+var InFlight = newProcessGate(DefaultMaxInFlight)
 
 // DefaultMaxInFlight is the limit when HTTP_MAX_IN_FLIGHT is not set. Throughput on the
 // reference machine stops growing at about 8 to 32 concurrent requests (docs/BENCHMARK.md) and
@@ -21,57 +21,74 @@ var InFlight = &Gate{limit: DefaultMaxInFlight}
 // concurrent clients every request timed out while the server kept working on them).
 const DefaultMaxInFlight = 64
 
-// Gate counts requests in flight and refuses a new one beyond its limit. The count covers the
-// whole handler, including work that goes on after the driver has answered 408, so abandoned
-// requests keep their place until they really end.
+// Gate counts requests in flight using lock-free atomic CAS operations and refuses a new one
+// beyond its limit. The count covers the whole handler, including work that goes on after the
+// driver has answered 408, so abandoned requests keep their place until they really end.
 type Gate struct {
-	mu       sync.Mutex
-	limit    int // 0 means unlimited
-	inFlight int
+	limit         atomic.Int64 // 0 means unlimited
+	inFlight      atomic.Int64
+	publishMetric bool
+}
+
+// NewGate constructs an isolated gate with the given limit (0 means unlimited).
+func NewGate(limit int) *Gate {
+	g := &Gate{}
+	g.limit.Store(int64(limit))
+	return g
+}
+
+func newProcessGate(limit int) *Gate {
+	g := &Gate{publishMetric: true}
+	g.limit.Store(int64(limit))
+	return g
 }
 
 // SetLimit changes the limit; 0 switches the gate off. Requests already in flight are not
 // interrupted.
 func (g *Gate) SetLimit(n int) {
-	g.mu.Lock()
-	g.limit = n
-	g.mu.Unlock()
+	g.limit.Store(int64(n))
 }
 
 // Limit is the current limit (0 when off).
 func (g *Gate) Limit() int {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.limit
+	return int(g.limit.Load())
 }
 
 // InFlightNow is the number of requests being handled.
 func (g *Gate) InFlightNow() int {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.inFlight
+	return int(g.inFlight.Load())
 }
 
-// Enter takes a place. It returns false when the gate is full.
+// Enter takes a place without locking. It returns false when the gate is full.
 func (g *Gate) Enter() bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.limit > 0 && g.inFlight >= g.limit {
-		return false
+	for {
+		cur := g.inFlight.Load()
+		if lim := g.limit.Load(); lim > 0 && cur >= lim {
+			return false
+		}
+		if g.inFlight.CompareAndSwap(cur, cur+1) {
+			if g.publishMetric {
+				metrics.InFlight.Add(1)
+			}
+			return true
+		}
 	}
-	g.inFlight++
-	metrics.InFlight.Store(int64(g.inFlight))
-	return true
 }
 
-// Leave gives the place back.
+// Leave gives the place back without locking, clamping at zero.
 func (g *Gate) Leave() {
-	g.mu.Lock()
-	if g.inFlight > 0 {
-		g.inFlight--
+	for {
+		cur := g.inFlight.Load()
+		if cur <= 0 {
+			return
+		}
+		if g.inFlight.CompareAndSwap(cur, cur-1) {
+			if g.publishMetric {
+				metrics.InFlight.Add(-1)
+			}
+			return
+		}
 	}
-	metrics.InFlight.Store(int64(g.inFlight))
-	g.mu.Unlock()
 }
 
 // exemptFromGate is true for the health endpoints: an overloaded process must still answer its

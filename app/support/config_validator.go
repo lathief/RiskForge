@@ -128,7 +128,7 @@ func validateProxy(header, trusted string) error {
 		return nil
 	}
 	for _, r := range header {
-		if !(r == '-' || r >= '0' && r <= '9' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z') {
+		if r != '-' && (r < '0' || r > '9') && (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') {
 			return fmt.Errorf("invalid configuration, http.proxy_header (HTTP_PROXY_HEADER) must be a header name")
 		}
 	}
@@ -142,6 +142,31 @@ func validateProxy(header, trusted string) error {
 		}
 		if _, err := netip.ParseAddr(p); err != nil {
 			return fmt.Errorf("invalid configuration, HTTP_TRUSTED_PROXIES must list addresses or CIDR prefixes")
+		}
+	}
+	return nil
+}
+
+// validateCORS refuses wildcard "*" outside local/testing and rejects malformed origins.
+func validateCORS(originsRaw, env string) error {
+	raw := strings.TrimSpace(originsRaw)
+	if raw == "" {
+		return nil
+	}
+	for _, entry := range strings.Split(raw, ",") {
+		o := strings.TrimSpace(entry)
+		if o == "" {
+			return fmt.Errorf("invalid configuration, CORS_ALLOWED_ORIGINS contains an empty entry")
+		}
+		if o == "*" {
+			if !LocalOrTesting(env) {
+				return fmt.Errorf("invalid configuration, CORS_ALLOWED_ORIGINS must not contain wildcard '*' outside local and testing")
+			}
+			continue
+		}
+		if (!strings.HasPrefix(o, "http://") && !strings.HasPrefix(o, "https://")) ||
+			strings.ContainsAny(o, " \t\r\n") || strings.HasSuffix(o, "/") {
+			return fmt.Errorf("invalid configuration, CORS_ALLOWED_ORIGINS entries must be valid http(s) origins without a trailing slash")
 		}
 	}
 	return nil
@@ -172,6 +197,9 @@ func ValidateConfig(get func(key string) string) error {
 		return fmt.Errorf("invalid configuration, ratelimit.enabled (RATE_LIMIT_ENABLED) must be true or false")
 	}
 	if err := validateProxy(get("http.proxy_header_env"), get("http.trusted_proxy_env")); err != nil {
+		return err
+	}
+	if err := validateCORS(get("cors.allowed_origins_env"), get("app.env")); err != nil {
 		return err
 	}
 	if err := validateDatabaseTLS(get("database.connections.postgres.sslmode"), get("app.env")); err != nil {

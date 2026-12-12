@@ -157,6 +157,14 @@ Logging to files on a bind mount from the Windows disk cuts the throughput of th
 
 ## Findings
 
-- **REL-08**: the cost per request is dominated by database round trips (a joined query for the caller would remove two of the three queries every authenticated request pays). Done in OPS-04, see the section above; the product lookup and the binding join of `evaluate` (REL-03) are still separate.
+- **REL-08**: the cost per request is dominated by database round trips (a joined query for the caller would remove two of the three queries every authenticated request pays). Done in OPS-04, see the section above.
+
+## Phase 2 structural optimizations (ADR 0031)
+
+Without modifying the historical baseline tables above, Phase 2 removed the primary DB round-trip, lock-contention, and scraping bottlenecks identified by the audit ([ADR 0031](adr/0031-phase-2-hardening-and-performance.md)):
+
+- **Decision hot path (`Evaluate`):** fast-path `FindByKey` replay lookup avoids opening a transaction or resolving the policy on replayed keys; `ResolveActive` (including cold-cache snapshot load and rule compilation) runs outside `WithinTransaction`; `FindActiveReference` collapses product check and active binding lookup into one `LEFT JOIN` query; `Save` inserts `decision.runs` and `decision.rule_traces` in one writable CTE.
+- **List queries & audit scale:** `PolicyRepository.ListPackages` uses `LEFT JOIN LATERAL` without reading `v.snapshot::text` (eliminating N+1 and JSONB over-fetch); `WorkflowRepository.ListDefinitions` and `RequestRepository.assemble` batch-fetch with `= ANY($1::uuid[])`; composite indexes and O(1) keyset cursor pagination (`?cursor=`) replace linear `OFFSET` scans on `GET /api/v1/audit/events` and `GET /api/v1/audit/decisions`.
+- **CPU, locks & metrics:** `ruleengine.CompileRules` parses each rule AST once instead of twice; `middleware.Gate` (`InFlight`) uses lock-free `atomic.Int64` CAS; `/metrics` reads heap bytes via `runtime/metrics.Read` (zero STW pause) and exports `sql.DBStats` (`riskforge_db_pool_*`); `ratelimit.Limiter` uses 64 FNV-1a shards with O(1) sampled eviction (`128` entries per sweep).
 - **REL-07**: the dev log files cost a lot at high request rates and grew without bound (see above). Size-based rotation for the four structured logs was added in OPS-02 (`LOG_MAX_FILE_MB`, `LOG_MAX_FILES`).
 - No other regression was found; the numbers are the baseline against which RF-025 and later work are compared.

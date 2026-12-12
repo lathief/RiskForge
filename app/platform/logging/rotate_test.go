@@ -44,7 +44,7 @@ func TestARotatingFileMovesTheOldFilesUpAndDropsTheOldest(t *testing.T) {
 
 	// Each line is 10 bytes, so two lines fill a file.
 	for i := 1; i <= 7; i++ {
-		_, err := r.Write([]byte(fmt.Sprintf("line-%04d\n", i)))
+		_, err := fmt.Fprintf(r, "line-%04d\n", i)
 		require.NoError(t, err)
 	}
 
@@ -115,7 +115,7 @@ func TestWithoutBackupsAFullFileIsDeleted(t *testing.T) {
 	defer r.Close()
 
 	for i := 1; i <= 5; i++ {
-		_, err := r.Write([]byte(fmt.Sprintf("line-%04d\n", i)))
+		_, err := fmt.Fprintf(r, "line-%04d\n", i)
 		require.NoError(t, err)
 	}
 	assert.Equal(t, []string{"lifetime.log"}, logFiles(t, dir))
@@ -150,7 +150,7 @@ func TestAFailedRotationKeepsWritingAndTriesAgainLater(t *testing.T) {
 	defer r.Close()
 
 	for i := 1; i <= 4; i++ {
-		_, err := r.Write([]byte(fmt.Sprintf("line-%04d\n", i)))
+		_, err := fmt.Fprintf(r, "line-%04d\n", i)
 		require.NoError(t, err, "a log line is never lost because the rotation failed")
 	}
 	assert.Equal(t, "line-0001\nline-0002\nline-0003\nline-0004\n", readFile(t, path),
@@ -159,7 +159,7 @@ func TestAFailedRotationKeepsWritingAndTriesAgainLater(t *testing.T) {
 	// Once the obstacle is gone, the next rotation (one limit further on) succeeds.
 	require.NoError(t, os.RemoveAll(blocker))
 	for i := 5; i <= 12; i++ {
-		_, err := r.Write([]byte(fmt.Sprintf("line-%04d\n", i)))
+		_, err := fmt.Fprintf(r, "line-%04d\n", i)
 		require.NoError(t, err)
 	}
 	_, statErr := os.Stat(blocker)

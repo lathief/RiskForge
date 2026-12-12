@@ -39,7 +39,7 @@ jobs:
           docker run --rm \
             -v "$PWD/api/openapi:/spec:ro" \
             -v "$PWD/_site:/out" \
-            redocly/cli:2.79.0 \
+            redocly/cli:2.79.0@sha256:2a6bbaea6996465e98d0c63286d0082d8d361d8c5caec9a10be03d92f0e3cd48 \
             build-docs /spec/openapi.yaml --output /out/index.html --title "RiskForge API Reference"
           cp api/openapi/openapi.yaml _site/openapi.yaml
       - name: Upload Pages artifact

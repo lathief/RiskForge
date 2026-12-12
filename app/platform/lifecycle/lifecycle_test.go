@@ -89,3 +89,19 @@ func TestShutdownWaitsForReal(t *testing.T) {
 	assert.NoError(t, r.Shutdown())
 	assert.GreaterOrEqual(t, time.Since(start), 50*time.Millisecond)
 }
+
+func TestDBShutdownRunnerRunsAfterHTTPServer(t *testing.T) {
+	closed := false
+	var events []string
+	r := &DBShutdownRunner{
+		Close: func() error { closed = true; return nil },
+		Log:   func(event, detail string) { events = append(events, event+": "+detail) },
+	}
+	assert.Greater(t, r.ShutdownPriority(), 0, "must run after the HTTP runner (priority 0)")
+	assert.Equal(t, "riskforge:db-shutdown", r.Signature())
+	assert.True(t, r.ShouldRun())
+	assert.NoError(t, r.Run())
+	assert.NoError(t, r.Shutdown())
+	assert.True(t, closed)
+	assert.Equal(t, []string{"db_closed: database connection pool closed"}, events)
+}

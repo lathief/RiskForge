@@ -167,27 +167,24 @@ flowchart LR
     host["Host: curl, browser, Postman"] -->|127.0.0.1 only| api
 ```
 
-Every developer, agent, or test run uses its own Compose project name (`rf-dev`, `rf-test-<ticket>`), so networks and database volumes never collide. The release image (`Dockerfile`) is a static binary on Alpine running as a non-root user, without `.env`, docs assets, or the API spec.
+Every developer, agent, or test run uses its own Compose project name (`rf-dev`, `rf-test-<ticket>`), so networks and database volumes never collide; `compose.yaml` runs as the host `UID:GID` with `cap_drop: [ALL]` and no `CAP_DAC_OVERRIDE`. The release image (`Dockerfile`) is a static binary on `gcr.io/distroless/static-debian12:nonroot` (`USER 65532:65532`) with no shell or OS package manager, streaming both structured and framework logs as JSON to `stdout` (`LOG_FILES=false`), without `.env`, docs assets, or the API spec. At shutdown, `DrainRunner` (`-100`) flips `/health/ready` to `503`, the HTTP server (`0`) finishes in-flight requests, and `DBShutdownRunner` (`+50`) closes the `*sql.DB` pool cleanly ([ADR 0031](adr/0031-phase-2-hardening-and-performance.md)).
 ## From a change to a verified release
-Every check is a script, and the CI workflow and your machine run the same ones (`./scripts/ci.sh`, [CI.md](CI.md)). Each gate that needs a database creates its own Compose project and removes only that project.
+Every check is a script (plus `golangci-lint` with `.golangci.yml`), and the CI workflow and your machine run the same gates (`./scripts/ci.sh`, [CI.md](CI.md)). Each gate that needs a database creates its own Compose project and removes only that project. Tagged releases (`v*.*.*`) publish the distroless image to GHCR with an SPDX SBOM and keyless Cosign signature (`.github/workflows/release.yml`).
 ```mermaid
 flowchart LR
-    Change[Commit on a ticket branch] --> Docs[docs-check]
+    Change[Commit on a ticket branch] --> Docs[docs-check + actionlint]
+    Change --> Lint["golangci-lint + gosec"]
     Change --> Contract["contract-check: OpenAPI lint, Postman parity"]
     Change --> Mig["migration-check: up, down, up"]
     Change --> Tests["test.sh: gofmt, vet, race, concurrency"]
+    Change --> Cov["coverage.sh: >= 85% gate"]
+    Change --> Sec["security-check: black-box probe"]
     Change --> E2E["e2e.sh: 130 checks + Postman run"]
-    Change --> Image["image-check: release image"]
+    Change --> Image["image-check: distroless release image"]
     Change --> Vuln["vuln-check: govulncheck vs baseline"]
-    Change --> VulnImg["vuln-check --image: Trivy on the OS packages"]
-    Docs --> Gate{CI passed}
-    Contract --> Gate
-    Mig --> Gate
-    Tests --> Gate
-    E2E --> Gate
-    Image --> Gate
-    Vuln --> Gate
-    VulnImg --> Gate
+    Change --> VulnImg["vuln-check --image: Trivy on release image"]
+    Docs & Lint & Contract & Mig & Tests & Cov & Sec & E2E & Image & Vuln & VulnImg --> Gate{CI passed}
     Gate --> Review[Review and merge]
+    Review -->|Tag v*.*.*| Release["GHCR + SPDX SBOM + Cosign"]
     Demo["demo.sh: the story on a fresh stack"] -.-> Review
 ```

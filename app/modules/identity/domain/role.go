@@ -7,16 +7,17 @@ import "fmt"
 type Role string
 
 const (
-	RoleAdmin        Role = "ADMIN"
-	RoleRiskAnalyst  Role = "RISK_ANALYST"
-	RoleRiskApprover Role = "RISK_APPROVER"
-	RoleAuditor      Role = "AUDITOR"
-	RoleAPIConsumer  Role = "API_CONSUMER"
+	RoleAdmin          Role = "ADMIN"
+	RoleRiskAnalyst    Role = "RISK_ANALYST"
+	RoleRiskApprover   Role = "RISK_APPROVER"
+	RoleAuditor        Role = "AUDITOR"
+	RoleAPIConsumer    Role = "API_CONSUMER"
+	RoleMetricsScraper Role = "METRICS_SCRAPER"
 )
 
 // AllRoles lists every valid role.
 func AllRoles() []Role {
-	return []Role{RoleAdmin, RoleRiskAnalyst, RoleRiskApprover, RoleAuditor, RoleAPIConsumer}
+	return []Role{RoleAdmin, RoleRiskAnalyst, RoleRiskApprover, RoleAuditor, RoleAPIConsumer, RoleMetricsScraper}
 }
 
 // ParseRole validates a role code coming from storage or input.

@@ -2,7 +2,6 @@ package infrastructure
 
 import (
 	"context"
-	"strings"
 	"time"
 
 	"github.com/lathief/RiskForge/app/modules/approval/application"
@@ -149,30 +148,31 @@ func (r *RequestRepository) UpdateState(ctx context.Context, requestID string, s
 		  WHERE id = $1::uuid`, requestID, string(status), step)
 }
 
-// assemble attaches the pinned steps and the actions to request rows.
+// assemble attaches the pinned steps and the actions to request rows in two batched queries.
 func (r *RequestRepository) assemble(ctx context.Context, rows []requestRow) ([]domain.Request, error) {
 	if len(rows) == 0 {
 		return nil, nil
 	}
 	ids := make([]string, 0, len(rows))
-	steps := map[string][]domain.Step{}
+	seenWF := make(map[string]struct{}, len(rows))
+	wfIDs := make([]string, 0, len(rows))
 	for _, row := range rows {
 		ids = append(ids, row.ID)
-		if _, done := steps[row.WorkflowVersionID]; done {
-			continue
+		if _, ok := seenWF[row.WorkflowVersionID]; !ok {
+			seenWF[row.WorkflowVersionID] = struct{}{}
+			wfIDs = append(wfIDs, row.WorkflowVersionID)
 		}
-		v, err := r.workflows.FindVersion(ctx, row.WorkflowVersionID)
-		if err != nil {
-			return nil, err
-		}
-		steps[row.WorkflowVersionID] = v.Steps
+	}
+	steps, err := r.workflows.FindStepsByVersionIDs(ctx, wfIDs)
+	if err != nil {
+		return nil, err
 	}
 	var actions []actionRow
 	if err := r.db.Querier(ctx).Select(&actions,
 		`SELECT id::text AS id, request_id::text AS request_id, step_order, actor_id::text AS actor_id, action, comment, created_at
 		   FROM approval.actions
-		  WHERE request_id = ANY(string_to_array($1, ',')::uuid[])
-		  ORDER BY created_at, id`, strings.Join(ids, ",")); err != nil {
+		  WHERE request_id = ANY($1::uuid[])
+		  ORDER BY created_at, id`, uuidArrayLiteral(ids)); err != nil {
 		return nil, err
 	}
 	byRequest := map[string][]domain.Action{}

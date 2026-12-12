@@ -5,6 +5,7 @@ services:
   api:
     image: ${GO_IMAGE:-golang:1.26-bookworm}
     working_dir: /workspace
+    user: "${UID:-1000}:${GID:-1000}"
     init: true
     # Build, then exec the binary so it is PID 1's direct child and receives SIGTERM on
     # `docker compose stop` (`go run` does not forward it). lifetime.log depends on this.
@@ -52,10 +53,14 @@ services:
       # Rotation of the structured log files in storage/logs (REL-07).
       LOG_MAX_FILE_MB: ${LOG_MAX_FILE_MB:-20}
       LOG_MAX_FILES: ${LOG_MAX_FILES:-3}
+      HOME: /tmp
+      GOPATH: /go
+      GOMODCACHE: /go/pkg/mod
+      GOCACHE: /go/build-cache
+      GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
     volumes:
       - ./:/workspace
-      - go_modules:/go/pkg/mod
-      - go_build:/root/.cache/go-build
+      - go_modules:/go
     ports:
       - "127.0.0.1:${RISKFORGE_HOST_PORT:-3000}:3000"
     depends_on:
@@ -73,13 +78,6 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    # The only capability given back. On a Linux host the bind-mounted checkout belongs to the host
-    # user (uid 1001 on a GitHub runner), and root without DAC_OVERRIDE cannot create
-    # storage/logs in it: the structured logger then falls back to stdout and the log tests fail
-    # (the first CI run). Docker Desktop does not enforce these permissions, which is why the
-    # local runs passed. Files written there are owned by root on a Linux host.
-    cap_add:
-      - DAC_OVERRIDE
 
   db:
     image: ${POSTGRES_IMAGE:-postgres:18}
@@ -109,4 +107,3 @@ networks:
 volumes:
   postgres_data:
   go_modules:
-  go_build:

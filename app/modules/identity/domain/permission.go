@@ -42,8 +42,9 @@ func AllPermissions() []Permission {
 //   - RISK_ANALYST has no approval:act, so a maker cannot approve their own submission.
 //   - RISK_APPROVER has no policy:write, so it cannot edit a draft under review.
 //   - AUDITOR has only read permissions, and no metrics:read: metrics describe the process, not
-//     the business, so they belong to the operator (ADMIN).
+//     the business, so they belong to the operator (ADMIN) or dedicated METRICS_SCRAPER.
 //   - API_CONSUMER can only evaluate and read decisions.
+//   - METRICS_SCRAPER can only read /metrics (least-privilege Prometheus scrape identity).
 var rolePermissions = map[Role][]Permission{
 	RoleAdmin: {
 		PermUserManage, PermProductRead, PermProductWrite,
@@ -63,6 +64,9 @@ var rolePermissions = map[Role][]Permission{
 	},
 	RoleAPIConsumer: {
 		PermDecisionEval, PermDecisionRead,
+	},
+	RoleMetricsScraper: {
+		PermMetricsRead,
 	},
 }
 

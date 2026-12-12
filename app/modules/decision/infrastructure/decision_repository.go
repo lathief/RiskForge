@@ -51,6 +51,56 @@ type claimRow struct {
 	RequestHash string `db:"request_hash"`
 }
 
+type keyLookupRow struct {
+	RequestID       string     `db:"request_id"`
+	RequestHash     string     `db:"request_hash"`
+	RunID           *string    `db:"run_id"`
+	ClientID        *string    `db:"client_id"`
+	ApplicationID   *string    `db:"application_id"`
+	ProductCode     *string    `db:"product_code"`
+	PolicyVersionID *string    `db:"policy_version_id"`
+	PolicyChecksum  *string    `db:"policy_checksum"`
+	VersionNumber   *int       `db:"version_number"`
+	Scope           *string    `db:"scope"`
+	Outcome         *string    `db:"outcome"`
+	CreatedAt       *time.Time `db:"created_at"`
+}
+
+// FindByKey checks whether (clientID, key) has already committed, loading the stored decision
+// in the same LEFT JOIN query so replays need no transaction and no second round trip.
+func (r *DecisionRepository) FindByKey(ctx context.Context, clientID, key string) (application.Claim, *application.StoredDecision, bool, error) {
+	var rows []keyLookupRow
+	if err := r.db.Querier(ctx).Select(&rows,
+		`SELECT req.id::text AS request_id, req.request_hash,
+		        r.id::text AS run_id, r.client_id::text AS client_id, r.application_id, r.product_code,
+		        r.policy_version_id::text AS policy_version_id, r.policy_checksum, v.version_number, p.scope,
+		        r.outcome::text AS outcome, r.created_at
+		   FROM decision.requests req
+		   LEFT JOIN decision.runs r ON r.request_id = req.id
+		   LEFT JOIN policy.policy_versions v ON v.id = r.policy_version_id
+		   LEFT JOIN policy.policy_packages p ON p.id = v.package_id
+		  WHERE req.client_id = $1::uuid AND req.idempotency_key = $2`, clientID, key); err != nil {
+		return application.Claim{}, nil, false, err
+	}
+	if len(rows) == 0 {
+		return application.Claim{}, nil, false, nil
+	}
+	row := rows[0]
+	claim := application.Claim{RequestID: row.RequestID, Owned: false, RequestHash: row.RequestHash}
+	if row.RunID == nil {
+		return claim, nil, true, nil
+	}
+	stored, err := runRow{
+		ID: *row.RunID, ClientID: *row.ClientID, ApplicationID: *row.ApplicationID, ProductCode: *row.ProductCode,
+		PolicyVersionID: *row.PolicyVersionID, PolicyChecksum: *row.PolicyChecksum, VersionNumber: *row.VersionNumber,
+		Scope: *row.Scope, Outcome: *row.Outcome, CreatedAt: *row.CreatedAt,
+	}.toStored()
+	if err != nil {
+		return application.Claim{}, nil, false, err
+	}
+	return claim, &stored, true, nil
+}
+
 // Claim inserts the idempotency row. ON CONFLICT DO NOTHING waits for a concurrent transaction
 // that holds the same key: if that one commits, no row is returned here and the existing row
 // is read; if it rolls back, this insert succeeds and the caller owns the key.
@@ -192,31 +242,64 @@ func optionalTime(t *time.Time) any {
 
 // Search lists decisions, newest first, without reading the input snapshot, the outcome, or the
 // rule traces: the audit list needs the result and its policy version, not the applicant's data.
-func (r *DecisionRepository) Search(ctx context.Context, f application.HistoryFilter) ([]application.DecisionSummary, int64, error) {
+// When f.Cursor is set, keyset seek skips COUNT(*) and OFFSET for O(1) deep-page reads.
+func (r *DecisionRepository) Search(ctx context.Context, f application.HistoryFilter) ([]application.DecisionSummary, int64, string, error) {
 	args := []any{optionalText(f.ApplicationID), optionalText(f.ProductCode), optionalText(f.FinalDecision),
 		optionalText(f.PolicyVersionID), optionalTime(f.From), optionalTime(f.To)}
 	q := r.db.Querier(ctx)
-	var total []int64
-	if err := q.Select(&total, `SELECT COUNT(*) FROM decision.runs r`+historyWhere, args...); err != nil {
-		return nil, 0, err
-	}
-	var rows []summaryRow
-	if err := q.Select(&rows,
-		`SELECT r.id::text AS id, r.created_at, r.application_id, r.product_code,
+
+	const baseSelect = `SELECT r.id::text AS id, r.created_at, r.application_id, r.product_code,
 		        r.policy_version_id::text AS policy_version_id, r.policy_checksum, v.version_number, p.scope,
 		        r.final_decision, r.risk_grade, r.total_score::text AS total_score, r.reason_codes::text AS reason_codes
 		   FROM decision.runs r
 		   JOIN policy.policy_versions v ON v.id = r.policy_version_id
-		   JOIN policy.policy_packages p ON p.id = v.package_id`+historyWhere+
-			` ORDER BY r.created_at DESC, r.id LIMIT $7 OFFSET $8`,
-		append(args, f.PerPage, (f.Page-1)*f.PerPage)...); err != nil {
-		return nil, 0, err
+		   JOIN policy.policy_packages p ON p.id = v.package_id` + historyWhere
+
+	var (
+		totalCount int64
+		rows       []summaryRow
+		hasMore    bool
+	)
+	if f.Cursor != "" {
+		pos, hasPos, err := application.DecodeHistoryCursor(f.Cursor)
+		if err != nil {
+			return nil, 0, "", err
+		}
+		query := baseSelect
+		qArgs := append([]any(nil), args...)
+		if hasPos {
+			query += ` AND (r.created_at, r.id) < ($7::timestamptz, $8::uuid) ORDER BY r.created_at DESC, r.id DESC LIMIT $9`
+			qArgs = append(qArgs, pos.CreatedAt, pos.ID, f.PerPage+1)
+		} else {
+			query += ` ORDER BY r.created_at DESC, r.id DESC LIMIT $7`
+			qArgs = append(qArgs, f.PerPage+1)
+		}
+		if err := q.Select(&rows, query, qArgs...); err != nil {
+			return nil, 0, "", err
+		}
+		if len(rows) > f.PerPage {
+			hasMore = true
+			rows = rows[:f.PerPage]
+		}
+	} else {
+		var total []int64
+		if err := q.Select(&total, `SELECT COUNT(*) FROM decision.runs r`+historyWhere, args...); err != nil {
+			return nil, 0, "", err
+		}
+		totalCount = total[0]
+		if err := q.Select(&rows,
+			baseSelect+` ORDER BY r.created_at DESC, r.id DESC LIMIT $7 OFFSET $8`,
+			append(args, f.PerPage, (f.Page-1)*f.PerPage)...); err != nil {
+			return nil, 0, "", err
+		}
+		hasMore = int64((f.Page-1)*f.PerPage+len(rows)) < totalCount
 	}
+
 	out := make([]application.DecisionSummary, 0, len(rows))
 	for _, row := range rows {
 		reasons := []string{}
 		if err := json.Unmarshal([]byte(row.ReasonCodes), &reasons); err != nil {
-			return nil, 0, fmt.Errorf("stored decision %s has unreadable reason codes: %w", row.ID, err)
+			return nil, 0, "", fmt.Errorf("stored decision %s has unreadable reason codes: %w", row.ID, err)
 		}
 		s := application.DecisionSummary{
 			ID: row.ID, CreatedAt: row.CreatedAt, ApplicationID: row.ApplicationID, ProductCode: row.ProductCode,
@@ -234,7 +317,12 @@ func (r *DecisionRepository) Search(ctx context.Context, f application.HistoryFi
 		}
 		out = append(out, s)
 	}
-	return out, total[0], nil
+	var nextCursor string
+	if hasMore && len(out) > 0 {
+		last := out[len(out)-1]
+		nextCursor = application.EncodeHistoryCursor(last.CreatedAt, last.ID)
+	}
+	return out, totalCount, nextCursor, nil
 }
 
 type savedRow struct {
@@ -269,32 +357,17 @@ func (r *DecisionRepository) Save(ctx context.Context, requestID, clientID strin
 		score = d.Outcome.TotalScore
 	}
 
-	q := r.db.Querier(ctx)
-	var rows []savedRow
-	if err := q.Select(&rows,
-		`INSERT INTO decision.runs (request_id, client_id, application_id, product_code, policy_version_id, policy_checksum,
-		                            input_snapshot, final_decision, risk_grade, total_score, reason_codes, outcome)
-		 VALUES ($1::uuid, $2::uuid, $3, $4, $5::uuid, $6, $7::jsonb, $8, $9, $10::numeric, $11::jsonb, $12::jsonb)
-		 RETURNING id::text AS id, created_at`,
-		requestID, clientID, d.ApplicationID, d.ProductCode, d.Policy.VersionID, d.Policy.Checksum,
-		string(snapshot), d.Outcome.FinalDecision, grade, score, string(reasonJSON), string(outcome)); err != nil {
-		return application.Decision{}, err
+	type traceRow struct {
+		Order      int                     `json:"trace_order"`
+		RuleCode   string                  `json:"rule_code"`
+		ReasonCode string                  `json:"reason_code"`
+		Action     string                  `json:"action"`
+		Expression string                  `json:"expression"`
+		Passed     bool                    `json:"passed"`
+		Inputs     []application.FactTrace `json:"inputs"`
 	}
-	if len(rows) != 1 {
-		return application.Decision{}, fmt.Errorf("decision run was not stored")
-	}
+	tracesPayload := "[]"
 	if len(d.Outcome.Rules) > 0 {
-		// One statement for all rule traces, however many rules ran (at most MaxRules = 100),
-		// instead of one round trip per rule.
-		type traceRow struct {
-			Order      int                     `json:"trace_order"`
-			RuleCode   string                  `json:"rule_code"`
-			ReasonCode string                  `json:"reason_code"`
-			Action     string                  `json:"action"`
-			Expression string                  `json:"expression"`
-			Passed     bool                    `json:"passed"`
-			Inputs     []application.FactTrace `json:"inputs"`
-		}
 		traces := make([]traceRow, 0, len(d.Outcome.Rules))
 		for _, rule := range d.Outcome.Rules {
 			inputs := rule.Inputs
@@ -307,14 +380,32 @@ func (r *DecisionRepository) Save(ctx context.Context, requestID, clientID strin
 		if err != nil {
 			return application.Decision{}, err
 		}
-		if err := q.Statement(
-			`INSERT INTO decision.rule_traces (run_id, trace_order, rule_code, reason_code, action, expression, passed, inputs)
-			 SELECT $1::uuid, t.trace_order, t.rule_code, t.reason_code, t.action, t.expression, t.passed, t.inputs
-			   FROM jsonb_to_recordset($2::jsonb) AS t(trace_order integer, rule_code text, reason_code text,
-			                                          action text, expression text, passed boolean, inputs jsonb)`,
-			rows[0].ID, string(payload)); err != nil {
-			return application.Decision{}, err
-		}
+		tracesPayload = string(payload)
+	}
+
+	// Single writable CTE inserts both decision.runs and decision.rule_traces in one round trip.
+	q := r.db.Querier(ctx)
+	var rows []savedRow
+	if err := q.Select(&rows,
+		`WITH inserted AS (
+			INSERT INTO decision.runs (request_id, client_id, application_id, product_code, policy_version_id, policy_checksum,
+			                           input_snapshot, final_decision, risk_grade, total_score, reason_codes, outcome)
+			VALUES ($1::uuid, $2::uuid, $3, $4, $5::uuid, $6, $7::jsonb, $8, $9, $10::numeric, $11::jsonb, $12::jsonb)
+			RETURNING id, created_at
+		), traces AS (
+			INSERT INTO decision.rule_traces (run_id, trace_order, rule_code, reason_code, action, expression, passed, inputs)
+			SELECT inserted.id, t.trace_order, t.rule_code, t.reason_code, t.action, t.expression, t.passed, t.inputs
+			  FROM inserted
+			  CROSS JOIN jsonb_to_recordset($13::jsonb) AS t(trace_order integer, rule_code text, reason_code text,
+			                                                 action text, expression text, passed boolean, inputs jsonb)
+		)
+		SELECT id::text AS id, created_at FROM inserted`,
+		requestID, clientID, d.ApplicationID, d.ProductCode, d.Policy.VersionID, d.Policy.Checksum,
+		string(snapshot), d.Outcome.FinalDecision, grade, score, string(reasonJSON), string(outcome), tracesPayload); err != nil {
+		return application.Decision{}, err
+	}
+	if len(rows) != 1 {
+		return application.Decision{}, fmt.Errorf("decision run was not stored")
 	}
 	d.ID, d.CreatedAt = rows[0].ID, rows[0].CreatedAt
 	return d, nil

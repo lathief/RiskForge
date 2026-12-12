@@ -1,11 +1,36 @@
 package config
 
 import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	contractslog "github.com/goravel/framework/contracts/log"
+	goravellogger "github.com/goravel/framework/log/logger"
+
 	"github.com/lathief/RiskForge/app/facades"
 )
 
+// stdoutJSONLogger writes Goravel framework logs as JSON to stdout without opening any file,
+// used when LOG_FILES=false (including the distroless release container).
+type stdoutJSONLogger struct{}
+
+func (stdoutJSONLogger) Handle(channel string) (contractslog.Handler, error) {
+	cfg := facades.Config()
+	level := goravellogger.GetLevelFromString(cfg.GetString(channel+".level", "info"))
+	return goravellogger.NewConsoleHandler(cfg, facades.App().GetJson(), level, goravellogger.FormatterJson), nil
+}
+
 func init() {
 	config := facades.Config()
+	logFiles, err := strconv.ParseBool(strings.TrimSpace(fmt.Sprint(config.Env("LOG_FILES", true))))
+	if err != nil {
+		logFiles = true
+	}
+	stackChannels := []string{"daily"}
+	if !logFiles {
+		stackChannels = []string{"stdout"}
+	}
 	config.Add("logging", map[string]any{
 		// Default Log Channel
 		//
@@ -47,7 +72,12 @@ func init() {
 		"channels": map[string]any{
 			"stack": map[string]any{
 				"driver":   "stack",
-				"channels": []string{"daily"},
+				"channels": stackChannels,
+			},
+			"stdout": map[string]any{
+				"driver": "custom",
+				"via":    stdoutJSONLogger{},
+				"level":  config.Env("LOG_LEVEL", "debug"),
 			},
 			"single": map[string]any{
 				"driver":    "single",

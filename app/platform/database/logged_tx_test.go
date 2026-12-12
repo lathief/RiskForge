@@ -62,7 +62,7 @@ func TestLoggedTxRecordsEveryStatementWithoutArgumentValues(t *testing.T) {
 	buf, restore := captureQueries(t)
 	defer restore()
 
-	ctx := context.WithValue(context.Background(), logging.RequestIDKey, "req-q")
+	ctx := context.WithValue(context.Background(), logging.RequestIDKey, "req-q") //nolint:staticcheck // SA1029: Goravel http.Context keys are strings
 	q := &loggedTx{inner: &fakeTx{}, ctx: ctx, module: "catalog", inTx: true}
 
 	var rows []int

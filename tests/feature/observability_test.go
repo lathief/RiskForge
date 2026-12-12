@@ -64,6 +64,34 @@ func (s *PolicyTestSuite) TestOnlyTheAdminReadsTheMetrics() {
 	}
 }
 
+func (s *PolicyTestSuite) TestMetricsScraperRoleReadsMetricsWithoutAdminPermissions() {
+	hash, err := facades.Hash().Make(demoPassword)
+	s.Require().NoError(err)
+	s.Require().NoError(facades.DB().Statement(
+		`INSERT INTO identity.users (username, password_hash) VALUES ('scraper_bot', $1) ON CONFLICT (lower(username)) DO NOTHING`, hash))
+	s.Require().NoError(facades.DB().Statement(
+		`INSERT INTO identity.user_roles (user_id, role_code)
+		 SELECT id, 'METRICS_SCRAPER' FROM identity.users WHERE lower(username) = 'scraper_bot'
+		 ON CONFLICT DO NOTHING`))
+
+	loginResp, err := s.Http(s.T()).WithHeader("Content-Type", "application/json").
+		Post("/api/v1/auth/login", strings.NewReader(`{"username":"scraper_bot","password":"`+demoPassword+`"}`))
+	s.Require().NoError(err)
+	loginResp.AssertOk()
+	token := s.json(loginResp)["access_token"].(string)
+
+	for path, want := range map[string]int{
+		metricsPath:                  http.StatusOK,
+		"/api/v1/products":           http.StatusForbidden,
+		"/api/v1/audit/events":       http.StatusForbidden,
+		"/api/v1/approval-workflows": http.StatusForbidden,
+	} {
+		resp, err := s.Http(s.T()).WithHeader("Authorization", "Bearer "+token).Get(path)
+		s.Require().NoError(err)
+		resp.AssertStatus(want)
+	}
+}
+
 func (s *PolicyTestSuite) TestMetricsAreTextInThePrometheusFormat() {
 	resp := s.send("demo_admin", "GET", metricsPath, "").AssertOk()
 	s.Equal("text/plain; version=0.0.4; charset=utf-8", resp.Headers().Get("Content-Type"))

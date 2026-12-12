@@ -62,11 +62,14 @@ func TestSeparationOfDuties(t *testing.T) {
 	}
 }
 
-// Metrics describe the process. Only the operator reads them, and no business role does.
-func TestOnlyTheAdminReadsMetrics(t *testing.T) {
-	for _, r := range []Role{RoleAdmin, RoleRiskAnalyst, RoleRiskApprover, RoleAuditor, RoleAPIConsumer} {
-		assert.Equal(t, r == RoleAdmin, RoleHas(r, PermMetricsRead), "role %s", r)
+// Metrics describe the process. Only ADMIN and the dedicated least-privilege METRICS_SCRAPER
+// role read them; METRICS_SCRAPER holds no other permission.
+func TestOnlyAdminAndMetricsScraperReadMetrics(t *testing.T) {
+	for _, r := range AllRoles() {
+		want := r == RoleAdmin || r == RoleMetricsScraper
+		assert.Equal(t, want, RoleHas(r, PermMetricsRead), "role %s", r)
 	}
+	assert.Equal(t, []Permission{PermMetricsRead}, PermissionsOf([]Role{RoleMetricsScraper}))
 }
 
 func TestPrincipalCanUsesUnionOfRoles(t *testing.T) {

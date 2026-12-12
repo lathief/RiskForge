@@ -1,7 +1,9 @@
 package metrics
 
 import (
+	"database/sql"
 	"runtime"
+	runtimemetrics "runtime/metrics"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -57,11 +59,37 @@ func init() {
 		func() float64 { return float64(InFlight.Load()) })
 	Default.NewGaugeFunc("riskforge_go_goroutines", "Number of goroutines.",
 		func() float64 { return float64(runtime.NumGoroutine()) })
-	Default.NewGaugeFunc("riskforge_go_heap_alloc_bytes", "Bytes of allocated heap objects.", func() float64 {
-		var m runtime.MemStats
-		runtime.ReadMemStats(&m)
-		return float64(m.HeapAlloc)
-	})
+	Default.NewGaugeFunc("riskforge_go_heap_alloc_bytes", "Bytes of allocated heap objects.", heapAllocBytes)
+}
+
+// heapAllocBytes reads live heap allocation via runtime/metrics without triggering a stop-the-world pause.
+func heapAllocBytes() float64 {
+	samples := [1]runtimemetrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	runtimemetrics.Read(samples[:])
+	if samples[0].Value.Kind() == runtimemetrics.KindUint64 {
+		return float64(samples[0].Value.Uint64())
+	}
+	return 0
+}
+
+// RegisterDBStats exports sql.DB pool statistics on r, read lazily on scrape.
+func RegisterDBStats(r *Registry, stats func() sql.DBStats) {
+	r.NewGaugeFunc("riskforge_db_pool_max_open_connections", "Maximum number of open database connections.",
+		func() float64 { return float64(stats().MaxOpenConnections) })
+	r.NewGaugeFunc("riskforge_db_pool_open_connections", "Established database connections both in use and idle.",
+		func() float64 { return float64(stats().OpenConnections) })
+	r.NewGaugeFunc("riskforge_db_pool_in_use_connections", "Database connections currently in use.",
+		func() float64 { return float64(stats().InUse) })
+	r.NewGaugeFunc("riskforge_db_pool_idle_connections", "Idle database connections in the pool.",
+		func() float64 { return float64(stats().Idle) })
+	r.NewCounterFunc("riskforge_db_pool_wait_count_total", "Total number of connections waited for.",
+		func() float64 { return float64(stats().WaitCount) })
+	r.NewCounterFunc("riskforge_db_pool_wait_duration_seconds_total", "Total time blocked waiting for a new connection, in seconds.",
+		func() float64 { return stats().WaitDuration.Seconds() })
+	r.NewCounterFunc("riskforge_db_pool_max_idle_closed_total", "Connections closed due to SetMaxIdleConns.",
+		func() float64 { return float64(stats().MaxIdleClosed) })
+	r.NewCounterFunc("riskforge_db_pool_max_lifetime_closed_total", "Connections closed due to SetConnMaxLifetime.",
+		func() float64 { return float64(stats().MaxLifetimeClosed) })
 }
 
 // ObserveHTTP records one handled request.

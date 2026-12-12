@@ -112,6 +112,11 @@ type summaryRow struct {
 	CurrentID    *string `db:"current_id"`
 }
 
+// uuidArrayLiteral formats a non-empty slice of UUID strings as a PostgreSQL uuid[] literal.
+func uuidArrayLiteral(ids []string) string {
+	return "{" + strings.Join(ids, ",") + "}"
+}
+
 func (r *WorkflowRepository) ListDefinitions(ctx context.Context, f application.ListFilter) ([]application.Summary, int64, error) {
 	var product any
 	if f.ProductCode != "" {
@@ -135,15 +140,27 @@ func (r *WorkflowRepository) ListDefinitions(ctx context.Context, f application.
 		product, f.PerPage, (f.Page-1)*f.PerPage); err != nil {
 		return nil, 0, err
 	}
+	currentIDs := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if row.CurrentID != nil {
+			currentIDs = append(currentIDs, *row.CurrentID)
+		}
+	}
+	byID := map[string]domain.Version{}
+	if len(currentIDs) > 0 {
+		versions, err := r.versions(ctx, ` WHERE v.id = ANY($1::uuid[])`, uuidArrayLiteral(currentIDs))
+		if err != nil {
+			return nil, 0, err
+		}
+		for _, v := range versions {
+			byID[v.ID] = v
+		}
+	}
 	items := make([]application.Summary, 0, len(rows))
 	for _, row := range rows {
 		item := application.Summary{Definition: row.toDomain(), VersionCount: row.VersionCount}
 		if row.CurrentID != nil {
-			v, err := r.FindVersion(ctx, *row.CurrentID)
-			if err != nil {
-				return nil, 0, err
-			}
-			item.CurrentVersion = v
+			item.CurrentVersion = byID[*row.CurrentID]
 		}
 		items = append(items, item)
 	}
@@ -203,6 +220,29 @@ func (r *WorkflowRepository) FindCurrentVersion(ctx context.Context, productCode
 	return versions[0], nil
 }
 
+// FindStepsByVersionIDs loads the steps of multiple workflow versions in a single indexed query.
+func (r *WorkflowRepository) FindStepsByVersionIDs(ctx context.Context, ids []string) (map[string][]domain.Step, error) {
+	byVersion := make(map[string][]domain.Step, len(ids))
+	if len(ids) == 0 {
+		return byVersion, nil
+	}
+	var steps []stepRow
+	if err := r.db.Querier(ctx).Select(&steps,
+		`SELECT workflow_version_id::text AS workflow_version_id, step_order, name, required_role,
+		        COALESCE(required_scope, '') AS required_scope, min_approvers
+		   FROM approval.workflow_steps
+		  WHERE workflow_version_id = ANY($1::uuid[])
+		  ORDER BY workflow_version_id, step_order`, uuidArrayLiteral(ids)); err != nil {
+		return nil, err
+	}
+	for _, s := range steps {
+		byVersion[s.VersionID] = append(byVersion[s.VersionID], domain.Step{
+			Order: s.StepOrder, Name: s.Name, RequiredRole: s.RequiredRole, RequiredScope: s.RequiredScope, MinApprovers: s.MinApprovers,
+		})
+	}
+	return byVersion, nil
+}
+
 // versions reads versions with a WHERE/ORDER clause and attaches their steps with one more
 // query, in step order.
 func (r *WorkflowRepository) versions(ctx context.Context, clause string, args ...any) ([]domain.Version, error) {
@@ -218,20 +258,9 @@ func (r *WorkflowRepository) versions(ctx context.Context, clause string, args .
 	for _, row := range rows {
 		ids = append(ids, row.ID)
 	}
-	var steps []stepRow
-	if err := q.Select(&steps,
-		`SELECT workflow_version_id::text AS workflow_version_id, step_order, name, required_role,
-		        COALESCE(required_scope, '') AS required_scope, min_approvers
-		   FROM approval.workflow_steps
-		  WHERE workflow_version_id::text = ANY(string_to_array($1, ','))
-		  ORDER BY workflow_version_id, step_order`, strings.Join(ids, ",")); err != nil {
+	byVersion, err := r.FindStepsByVersionIDs(ctx, ids)
+	if err != nil {
 		return nil, err
-	}
-	byVersion := map[string][]domain.Step{}
-	for _, s := range steps {
-		byVersion[s.VersionID] = append(byVersion[s.VersionID], domain.Step{
-			Order: s.StepOrder, Name: s.Name, RequiredRole: s.RequiredRole, RequiredScope: s.RequiredScope, MinApprovers: s.MinApprovers,
-		})
 	}
 	out := make([]domain.Version, 0, len(rows))
 	for _, row := range rows {

@@ -36,9 +36,9 @@ func Boot() contractsfoundation.Application {
 			routes.Grpc()
 		}).
 		WithProviders(Providers).
-		// Stops before the HTTP server: readiness turns 503, then the drain delay (REL-12).
+		// Drain before the HTTP server (-100), close DB pool after the HTTP server (+50).
 		WithRunners(func() []contractsfoundation.Runner {
-			return []contractsfoundation.Runner{drainRunner()}
+			return []contractsfoundation.Runner{drainRunner(), dbShutdownRunner()}
 		}).
 		WithConfig(config.Boot).
 		Create()
@@ -53,6 +53,21 @@ func drainRunner() *lifecycle.DrainRunner {
 		Drain: lifecycle.Process(),
 		Delay: time.Duration(facades.Config().GetInt("http.shutdown_drain_ms", 0)) * time.Millisecond,
 		Log:   func(event, detail string) { logging.Default().Lifetime(event, detail) },
+	}
+}
+
+// dbShutdownRunner closes the shared sql.DB pool after the HTTP server stops serving requests.
+func dbShutdownRunner() *lifecycle.DBShutdownRunner {
+	return &lifecycle.DBShutdownRunner{
+		Close: func() error {
+			if orm := facades.Orm(); orm != nil {
+				if sqlDB, err := orm.DB(); err == nil && sqlDB != nil {
+					return sqlDB.Close()
+				}
+			}
+			return nil
+		},
+		Log: func(event, detail string) { logging.Default().Lifetime(event, detail) },
 	}
 }
 

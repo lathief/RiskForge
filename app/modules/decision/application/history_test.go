@@ -16,9 +16,9 @@ type fakeHistory struct {
 	err   error
 }
 
-func (f *fakeHistory) Search(_ context.Context, filter HistoryFilter) ([]DecisionSummary, int64, error) {
+func (f *fakeHistory) Search(_ context.Context, filter HistoryFilter) ([]DecisionSummary, int64, string, error) {
 	f.got = filter
-	return f.items, int64(len(f.items)), f.err
+	return f.items, int64(len(f.items)), "", f.err
 }
 
 func TestHistoryAppliesTheDefaults(t *testing.T) {
@@ -70,4 +70,25 @@ func TestHistoryReturnsReaderErrors(t *testing.T) {
 	boom := errors.New("database down")
 	_, err := NewHistoryService(&fakeHistory{err: boom}).Decisions(context.Background(), HistoryFilter{})
 	assert.ErrorIs(t, err, boom)
+}
+
+func TestHistoryCursorValidationAndRoundTrip(t *testing.T) {
+	ts := time.Date(2026, 12, 11, 10, 0, 0, 123456000, time.UTC)
+	id := "0b9c5a52-1111-4222-8333-444455556666"
+	token := EncodeHistoryCursor(ts, id)
+	got, hasPos, err := DecodeHistoryCursor(token)
+	require.NoError(t, err)
+	assert.True(t, hasPos)
+	assert.Equal(t, ts, got.CreatedAt)
+	assert.Equal(t, id, got.ID)
+
+	_, hasPos, err = DecodeHistoryCursor(HistoryCursorStart)
+	require.NoError(t, err)
+	assert.False(t, hasPos)
+
+	h := &fakeHistory{}
+	_, err = NewHistoryService(h).Decisions(context.Background(), HistoryFilter{Cursor: "not-valid!"})
+	var invalid *InputError
+	require.ErrorAs(t, err, &invalid)
+	assert.Equal(t, []Issue{{Field: "cursor", Issue: "invalid_format"}}, invalid.Issues)
 }

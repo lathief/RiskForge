@@ -27,13 +27,6 @@ type ActiveRef struct {
 // checksum is a server fault (the database trigger should make it impossible), not a missing
 // policy.
 func (s *PolicyService) ActiveReference(ctx context.Context, productCode, scope string) (ActiveRef, error) {
-	product, err := s.products.Lookup(ctx, productCode)
-	if err != nil {
-		return ActiveRef{}, err
-	}
-	if !product.Active {
-		return ActiveRef{}, ErrProductInactive
-	}
 	ref, err := s.repo.FindActiveReference(ctx, productCode, scope)
 	if err != nil {
 		return ActiveRef{}, err

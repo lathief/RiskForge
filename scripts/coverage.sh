@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Measures Go statement coverage and prints it as Markdown (the source of docs/COVERAGE.md).
 #
-#   ./scripts/coverage.sh [project]     default project: rf-test-coverage
+#   ./scripts/coverage.sh [project] [--min-coverage <pct>]   default project: rf-test-coverage
 #
 # Two measurements, both in a disposable Compose project with a real PostgreSQL:
 #   unit   `go test ./app/...`          no database; only the unit tests in app/
@@ -15,18 +15,23 @@
 # The test project is created and removed here (`down -v` on that project only).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-PROJECT="${1:-rf-test-coverage}"
-case "$PROJECT" in
-  rf-test-*) ;;
-  *) echo "project name must start with rf-test- (it is deleted at the end): $PROJECT" >&2; exit 1 ;;
-esac
+PROJECT="rf-test-coverage"
+MIN_COVERAGE=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --min-coverage) MIN_COVERAGE="${2:?--min-coverage needs a percentage}"; shift 2 ;;
+    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    rf-test-*) PROJECT="$1"; shift ;;
+    *) echo "unknown argument (project name must start with rf-test-): $1" >&2; exit 1 ;;
+  esac
+done
 [ -f .env.dev ] || { echo "missing .env.dev; run ./scripts/init-dev-env.sh" >&2; exit 1; }
 compose=(docker compose -p "$PROJECT" --env-file .env.dev)
 trap '"${compose[@]}" down -v --remove-orphans >/dev/null 2>&1 || true' EXIT
 
-"${compose[@]}" up -d db >/dev/null
-"${compose[@]}" run --rm --no-deps api ./artisan migrate >/dev/null
-"${compose[@]}" run --rm --no-deps -e HASH_BCRYPT_ROUNDS=4 api sh -euc '
+"${compose[@]}" up -d --wait db >/dev/null
+"${compose[@]}" run --rm --no-deps -T api ./artisan migrate >/dev/null
+output=$("${compose[@]}" run --rm --no-deps -T -e HASH_BCRYPT_ROUNDS=4 api sh -euc '
   mod="$(go list -m)"
   summarize() { # profile -> "package statements covered", paths relative to the module
     # Every test binary writes the whole block list, so the same block appears once per
@@ -51,4 +56,18 @@ trap '"${compose[@]}" down -v --remove-orphans >/dev/null 2>&1 || true' EXIT
   echo "### unit"; printf "$head\n"; table /tmp/unit.out
   go test -count=1 -covermode=atomic -coverpkg=./app/...,./database/...,./routes/... -coverprofile=/tmp/all.out ./... >/dev/null
   echo; echo "### all"; printf "$head\n"; table /tmp/all.out
-'
+')
+printf '%s\n' "$output"
+
+if [ -n "$MIN_COVERAGE" ]; then
+  total_pct=$(printf '%s\n' "$output" | awk '/^\|\s*\*\*total\*\*/ { last = $0 } END { gsub(/[^0-9.]/, " ", last); n = split(last, a, /[[:space:]]+/); print a[n-1] }')
+  if [ -z "$total_pct" ]; then
+    echo "FAIL: could not parse total statement coverage" >&2
+    exit 1
+  fi
+  if awk -v got="$total_pct" -v min="$MIN_COVERAGE" 'BEGIN { exit !(got + 0 < min + 0) }'; then
+    echo "FAIL: total statement coverage ${total_pct}% is below threshold ${MIN_COVERAGE}%" >&2
+    exit 1
+  fi
+  echo "coverage gate: ok (${total_pct}% >= ${MIN_COVERAGE}%)"
+fi

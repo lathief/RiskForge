@@ -37,11 +37,11 @@ func init() {
 				"body_limit":   64,
 				"header_limit": 4096,
 				// Behind a reverse proxy the client address is in a header (for example
-				// X-Forwarded-For). It is only believed when the TCP peer is one of
-				// HTTP_TRUSTED_PROXIES (comma separated addresses or CIDRs); startup refuses a
-				// header without proxies, because any client could then choose its own address
-				// and escape the login limit. Both empty (the default): the TCP peer is the client.
-				"proxy_header":               proxyHeader,
+				// X-Forwarded-For or X-Real-IP). Fiber's built-in X-Forwarded-For reads the
+				// leftmost entry, which a client can spoof; so when HTTP_PROXY_HEADER is
+				// X-Forwarded-For we leave Fiber's proxy_header empty to preserve the TCP peer
+				// IP and resolve the chain right-to-left in middleware.ResolveClientIP.
+				"proxy_header":               fiberProxyHeader(proxyHeader),
 				"trusted_proxies":            trustedProxies,
 				"enable_trusted_proxy_check": len(trustedProxies) > 0,
 				"route": func() (route.Route, error) {
@@ -116,4 +116,11 @@ func init() {
 			},
 		},
 	})
+}
+
+func fiberProxyHeader(header string) string {
+	if strings.EqualFold(header, "X-Forwarded-For") {
+		return ""
+	}
+	return header
 }

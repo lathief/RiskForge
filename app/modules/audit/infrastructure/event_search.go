@@ -21,6 +21,7 @@ func NewEventSearch(db *database.Manager) *EventSearch { return &EventSearch{db:
 
 type eventRow struct {
 	ID            string    `db:"id"`
+	Seq           int64     `db:"seq"`
 	OccurredAt    time.Time `db:"occurred_at"`
 	Action        string    `db:"action"`
 	AggregateType string    `db:"aggregate_type"`
@@ -53,36 +54,69 @@ func optionalTime(t *time.Time) any {
 	return *t
 }
 
-func (r *EventSearch) Search(ctx context.Context, f application.EventFilter) ([]application.EventRecord, int64, error) {
+func (r *EventSearch) Search(ctx context.Context, f application.EventFilter) ([]application.EventRecord, int64, string, error) {
 	args := []any{optional(f.Action), optional(f.AggregateType), optional(f.AggregateID), optional(f.ActorID),
 		optionalTime(f.From), optionalTime(f.To)}
 	q := r.db.Querier(ctx)
-	var total []int64
-	if err := q.Select(&total, `SELECT COUNT(*) FROM audit.events e`+eventWhere, args...); err != nil {
-		return nil, 0, err
-	}
 	order := `e.occurred_at DESC, e.seq DESC`
+	cmp := `<`
 	if f.Order == application.OrderOldestFirst {
 		order = `e.occurred_at ASC, e.seq ASC`
+		cmp = `>`
 	}
-	var rows []eventRow
-	if err := q.Select(&rows,
-		`SELECT e.id::text AS id, e.occurred_at, e.action, e.aggregate_type, e.aggregate_id,
+	const baseSelect = `SELECT e.id::text AS id, e.seq, e.occurred_at, e.action, e.aggregate_type, e.aggregate_id,
 		        e.actor_id::text AS actor_id, u.username AS actor_username, e.data::text AS data
 		   FROM audit.events e
-		   LEFT JOIN identity.users u ON u.id = e.actor_id`+eventWhere+
-			` ORDER BY `+order+` LIMIT $7 OFFSET $8`,
-		append(args, f.PerPage, (f.Page-1)*f.PerPage)...); err != nil {
-		return nil, 0, err
+		   LEFT JOIN identity.users u ON u.id = e.actor_id` + eventWhere
+
+	var (
+		totalCount int64
+		rows       []eventRow
+		hasMore    bool
+	)
+	if f.Cursor != "" {
+		pos, hasPos, err := application.DecodeEventCursor(f.Cursor)
+		if err != nil {
+			return nil, 0, "", err
+		}
+		query := baseSelect
+		qArgs := append([]any(nil), args...)
+		if hasPos {
+			query += ` AND (e.occurred_at, e.seq) ` + cmp + ` ($7::timestamptz, $8::bigint) ORDER BY ` + order + ` LIMIT $9`
+			qArgs = append(qArgs, pos.OccurredAt, pos.Seq, f.PerPage+1)
+		} else {
+			query += ` ORDER BY ` + order + ` LIMIT $7`
+			qArgs = append(qArgs, f.PerPage+1)
+		}
+		if err := q.Select(&rows, query, qArgs...); err != nil {
+			return nil, 0, "", err
+		}
+		if len(rows) > f.PerPage {
+			hasMore = true
+			rows = rows[:f.PerPage]
+		}
+	} else {
+		var total []int64
+		if err := q.Select(&total, `SELECT COUNT(*) FROM audit.events e`+eventWhere, args...); err != nil {
+			return nil, 0, "", err
+		}
+		totalCount = total[0]
+		if err := q.Select(&rows,
+			baseSelect+` ORDER BY `+order+` LIMIT $7 OFFSET $8`,
+			append(args, f.PerPage, (f.Page-1)*f.PerPage)...); err != nil {
+			return nil, 0, "", err
+		}
+		hasMore = int64((f.Page-1)*f.PerPage+len(rows)) < totalCount
 	}
+
 	out := make([]application.EventRecord, 0, len(rows))
 	for _, row := range rows {
 		data := map[string]any{}
 		if err := json.Unmarshal([]byte(row.Data), &data); err != nil {
-			return nil, 0, fmt.Errorf("audit event %s has unreadable data: %w", row.ID, err)
+			return nil, 0, "", fmt.Errorf("audit event %s has unreadable data: %w", row.ID, err)
 		}
 		rec := application.EventRecord{
-			ID: row.ID, OccurredAt: row.OccurredAt, Action: row.Action,
+			ID: row.ID, Seq: row.Seq, OccurredAt: row.OccurredAt, Action: row.Action,
 			AggregateType: row.AggregateType, AggregateID: row.AggregateID, Data: data,
 		}
 		if row.ActorID != nil {
@@ -93,5 +127,10 @@ func (r *EventSearch) Search(ctx context.Context, f application.EventFilter) ([]
 		}
 		out = append(out, rec)
 	}
-	return out, total[0], nil
+	var nextCursor string
+	if hasMore && len(out) > 0 {
+		last := out[len(out)-1]
+		nextCursor = application.EncodeEventCursor(last.OccurredAt, last.Seq)
+	}
+	return out, totalCount, nextCursor, nil
 }

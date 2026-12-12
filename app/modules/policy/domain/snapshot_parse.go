@@ -66,7 +66,7 @@ func ParseSnapshot(raw []byte) (EvaluableSnapshot, error) {
 				Order: c.Order, Code: c.Code, Variable: c.Variable, Description: c.Description, MissingPoints: c.MissingPoints,
 			}
 			for _, b := range c.Bins {
-				ch.Bins = append(ch.Bins, Bin{Order: b.Order, MinValue: b.MinValue, MaxValue: b.MaxValue, Points: b.Points, Label: b.Label})
+				ch.Bins = append(ch.Bins, Bin(b))
 			}
 			sc.Characteristics = append(sc.Characteristics, ch)
 		}

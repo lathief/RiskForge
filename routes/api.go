@@ -65,6 +65,10 @@ func Api() {
 	// the routes named in config/ratelimit.go.
 	ratelimit.SetEnabled(facades.Config().GetBool("ratelimit.enabled", true))
 	Limiters.ConfigureFrom(facades.Config())
+	middleware.SetTrustedProxies(
+		facades.Config().GetString("http.proxy_header_env"),
+		facades.Config().GetString("http.trusted_proxy_env"),
+	)
 	middleware.InFlight.SetLimit(facades.Config().GetInt("http.max_in_flight", middleware.DefaultMaxInFlight))
 	loginLimit := middleware.NewRateLimit(Limiters.Login, middleware.ByIP)
 	decisionLimit := middleware.NewRateLimit(Limiters.Decision, middleware.ByUser)
@@ -115,6 +119,7 @@ func Api() {
 	decisionDB := dbManager.WithModule(moduleDecision)
 	policyResolver := decisioninfra.NewPolicyResolver(policyService)
 	registerCacheMetrics(policyResolver)
+	registerDBStatsMetrics()
 	decisionController := controllers.NewDecisionController(
 		decisionapp.NewEvaluationService(policyResolver,
 			decisioninfra.NewDecisionRepository(decisionDB), decisionDB))
