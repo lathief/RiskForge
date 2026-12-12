@@ -1,12 +1,15 @@
 // Checks a Newman JSON report produced by scripts/smoke-postman.sh.
 // Expectations for a read-only token (demo_auditor):
-//   public requests (noauth)        -> 200
-//   protected GET                   -> 200
-//   GET /api/v1/decisions/{id}      -> 404 (placeholder id; proves routing and authorization)
+//   public requests (noauth)           -> 200
+//   POST /api/v1/auth/login            -> 401 (placeholder password)
+//   POST /api/v1/auth/refresh          -> 401 (placeholder refresh token)
+//   POST /api/v1/auth/logout           -> 204 (allowed for any caller; run last so the token stays valid)
+//   protected GET                      -> 200
+//   GET /api/v1/decisions/{id}         -> 404 (placeholder id; proves routing and authorization)
 //   GET /api/v1/approval-requests/{id} -> 404 (placeholder id, same reason)
-//   protected POST/PUT/PATCH/DELETE -> 403 (no write permission, so nothing is changed)
-//   GET /metrics                    -> 403 (metrics:read belongs to the admin, not the auditor)
-//   POST /api/v1/auth/login         -> 401 (the saved example uses a placeholder password)
+//   GET /metrics                       -> 403 (metrics:read belongs to admin/scraper, not auditor)
+//   GET /api/v1/users*, /api-clients*  -> 403 (user:manage belongs to admin, not auditor)
+//   other protected POST/PUT/PATCH/DEL -> 403 (no write permission, so nothing is changed)
 // Any other status, or a transport error, fails the run.
 "use strict";
 
@@ -29,9 +32,11 @@ for (const ex of executions) {
   const isWrite = ["POST", "PUT", "PATCH", "DELETE"].includes(req.method);
   const path = "/" + (req.url.path || []).join("/");
   let expected;
-  // The saved login example carries the placeholder "<DEMO_USER_PASSWORD>", never a real
-  // password, so the route must answer 401 INVALID_CREDENTIALS.
-  if (path === "/api/v1/auth/login") expected = 401;
+  // The saved login and refresh examples carry placeholder credentials, never real secrets,
+  // so both routes must answer 401.
+  if (path === "/api/v1/auth/login" || path === "/api/v1/auth/refresh") expected = 401;
+  // Any authenticated caller may revoke their own session; smoke-postman.sh runs logout last.
+  else if (path === "/api/v1/auth/logout") expected = 204;
   else if (isPublic) expected = 200;
   // GET /decisions/{decision_id} runs with a placeholder id (the run is read-only, so it never
   // creates a decision): the auditor is allowed, and the answer is 404 DECISION_NOT_FOUND.
@@ -39,8 +44,14 @@ for (const ex of executions) {
   // GET /approval-requests/{request_id} runs with a placeholder id too: seeding opens no
   // approval request, and the read-only auditor cannot submit one (RF-019).
   else if (!isWrite && path.startsWith("/api/v1/approval-requests/")) expected = 404;
-  // GET /metrics needs metrics:read, which only the admin holds; the read-only auditor of this run is refused.
-  else if (path === "/metrics") expected = 403;
+  // GET /metrics needs metrics:read and /users* / /api-clients* need user:manage; the auditor lacks both.
+  else if (
+    path === "/metrics" ||
+    path === "/api/v1/users" ||
+    path.startsWith("/api/v1/users/") ||
+    path === "/api/v1/api-clients" ||
+    path.startsWith("/api/v1/api-clients/")
+  ) expected = 403;
   else if (isWrite) expected = 403;
   else expected = 200;
 
