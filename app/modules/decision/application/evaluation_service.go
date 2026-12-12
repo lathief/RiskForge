@@ -149,10 +149,12 @@ type Viewer struct {
 	// CanReadAll is true for an auditor, who may read every decision. Other callers read only
 	// the decisions of their own requests.
 	CanReadAll bool
+	// AllowedProducts restricts a scoped API client to its permitted product codes (nil = unscoped).
+	AllowedProducts []string
 }
 
-// Get returns a stored decision. A decision that belongs to another client is reported as
-// not found, so its existence is not disclosed.
+// Get returns a stored decision. A decision that belongs to another client or an unpermitted
+// product is reported as not found, so its existence is not disclosed.
 func (s *EvaluationService) Get(ctx context.Context, v Viewer, id string) (Decision, error) {
 	if !uuidPattern.MatchString(id) {
 		return Decision{}, ErrDecisionNotFound
@@ -161,10 +163,24 @@ func (s *EvaluationService) Get(ctx context.Context, v Viewer, id string) (Decis
 	if err != nil {
 		return Decision{}, err
 	}
-	if !v.CanReadAll && stored.ClientID != v.ClientID {
-		return Decision{}, ErrDecisionNotFound
+	if !v.CanReadAll {
+		if stored.ClientID != v.ClientID {
+			return Decision{}, ErrDecisionNotFound
+		}
+		if v.AllowedProducts != nil && !containsProduct(v.AllowedProducts, stored.ProductCode) {
+			return Decision{}, ErrDecisionNotFound
+		}
 	}
 	return stored.Decision, nil
+}
+
+func containsProduct(products []string, code string) bool {
+	for _, p := range products {
+		if p == code {
+			return true
+		}
+	}
+	return false
 }
 
 // RequestHash is the SHA-256 of the canonical form of the request (object keys sorted), the

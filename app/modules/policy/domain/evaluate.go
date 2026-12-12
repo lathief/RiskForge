@@ -4,9 +4,25 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"sort"
+	"strings"
 
 	"github.com/lathief/RiskForge/app/modules/ruleengine"
 )
+
+// MaxAdverseActionReasons caps the number of scorecard adverse action factor codes appended
+// to a matrix-driven REJECT or REFER decision (aligning with ECOA Regulation B practice).
+const MaxAdverseActionReasons = 4
+
+// ScoreFactorReasonCode formats a scorecard characteristic code as a deterministic adverse
+// action reason code matching the API's uppercase code pattern (^[A-Z][A-Z0-9_]{2,63}$).
+func ScoreFactorReasonCode(characteristicCode string) string {
+	code := "SCORE_FACTOR_" + strings.ToUpper(characteristicCode)
+	if len(code) > 64 {
+		code = code[:64]
+	}
+	return code
+}
 
 // The decision evaluator of one policy version (SYSTEM_DESIGN.md 10.1 to 10.4, RF-013): the
 // RAC stage (RF-012), the scorecard, the decision matrix, and the precedence between them.
@@ -132,12 +148,14 @@ func (p *CompiledPolicy) Evaluate(facts ruleengine.Facts) (Result, error) {
 	}
 
 	total := mustRat(p.scorecard.BaseScore)
+	awarded := make([]*big.Rat, 0, len(p.scorecard.Characteristics))
 	for _, ch := range p.scorecard.Characteristics {
 		line, points, err := p.score(ch, facts)
 		if err != nil {
 			return Result{}, err
 		}
 		res.Breakdown = append(res.Breakdown, line)
+		awarded = append(awarded, points)
 		total = new(big.Rat).Add(total, points)
 	}
 	row, err := p.matrix.Lookup(total)
@@ -151,7 +169,105 @@ func (p *CompiledPolicy) Evaluate(facts ruleengine.Facts) (Result, error) {
 	res.MatrixLabel = row.Label
 	res.MatrixDecision = row.Decision
 	res.FinalDecision = Precedence(false, row.Decision, rac.ReferFlag)
+	if res.MatrixDecision == DecisionReject || res.MatrixDecision == DecisionRefer {
+		res.ReasonCodes = appendUniqueReasons(res.ReasonCodes, adverseActionReasons(p.scorecard, awarded))
+	}
 	return res, nil
+}
+
+type factorContribution struct {
+	code      string
+	order     int
+	awarded   *big.Rat
+	shortfall *big.Rat
+}
+
+// adverseActionReasons ranks scorecard characteristics that lost points relative to their
+// maximum achievable bin points (shortfall > 0), deterministically ordered by largest
+// shortfall first, then lowest awarded points, then characteristic order, capped at
+// MaxAdverseActionReasons. Characteristics already in their highest-scoring bin are never
+// reported as adverse factors.
+func adverseActionReasons(sc Scorecard, awarded []*big.Rat) []string {
+	if len(sc.Characteristics) == 0 || len(awarded) != len(sc.Characteristics) {
+		return nil
+	}
+	zero := new(big.Rat)
+	candidates := make([]factorContribution, 0, len(sc.Characteristics))
+	for i, ch := range sc.Characteristics {
+		maxPts := characteristicMaxPoints(ch)
+		shortfall := new(big.Rat).Sub(maxPts, awarded[i])
+		if shortfall.Cmp(zero) <= 0 {
+			continue
+		}
+		candidates = append(candidates, factorContribution{
+			code:      ScoreFactorReasonCode(ch.Code),
+			order:     ch.Order,
+			awarded:   awarded[i],
+			shortfall: shortfall,
+		})
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if cmp := candidates[i].shortfall.Cmp(candidates[j].shortfall); cmp != 0 {
+			return cmp > 0 // largest shortfall first
+		}
+		if cmp := candidates[i].awarded.Cmp(candidates[j].awarded); cmp != 0 {
+			return cmp < 0 // lowest awarded points first
+		}
+		return candidates[i].order < candidates[j].order
+	})
+	limit := len(candidates)
+	if limit > MaxAdverseActionReasons {
+		limit = MaxAdverseActionReasons
+	}
+	out := make([]string, 0, limit)
+	for i := 0; i < limit; i++ {
+		out = append(out, candidates[i].code)
+	}
+	return out
+}
+
+func characteristicMaxPoints(ch Characteristic) *big.Rat {
+	var best *big.Rat
+	for _, b := range ch.Bins {
+		pts := mustRat(b.Points)
+		if best == nil || pts.Cmp(best) > 0 {
+			best = pts
+		}
+	}
+	if ch.MissingPoints != nil {
+		pts := mustRat(*ch.MissingPoints)
+		if best == nil || pts.Cmp(best) > 0 {
+			best = pts
+		}
+	}
+	if best == nil {
+		return new(big.Rat)
+	}
+	return best
+}
+
+func appendUniqueReasons(base, extra []string) []string {
+	if len(extra) == 0 {
+		return base
+	}
+	seen := make(map[string]bool, len(base)+len(extra))
+	out := make([]string, 0, len(base)+len(extra))
+	for _, r := range base {
+		if !seen[r] {
+			seen[r] = true
+			out = append(out, r)
+		}
+	}
+	for _, r := range extra {
+		if !seen[r] {
+			seen[r] = true
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 func (p *CompiledPolicy) score(ch Characteristic, facts ruleengine.Facts) (ScoreLine, *big.Rat, error) {

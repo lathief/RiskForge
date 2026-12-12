@@ -65,13 +65,23 @@ type VariableRepository interface {
 	List(ctx context.Context, f ListFilter) (items []domain.Variable, total int64, schemaVersion int64, err error)
 }
 
+// AuditFunc records one dictionary domain event in the caller's transaction.
+type AuditFunc func(ctx context.Context, action, aggregateType, aggregateID, actorID string, data map[string]any) error
+
 type VariableService struct {
-	repo VariableRepository
-	tx   tx.Manager
+	repo  VariableRepository
+	tx    tx.Manager
+	audit AuditFunc
 }
 
 func NewVariableService(repo VariableRepository, txm tx.Manager) *VariableService {
 	return &VariableService{repo: repo, tx: txm}
+}
+
+// WithAudit attaches an append-only audit recorder invoked inside dictionary mutations.
+func (s *VariableService) WithAudit(fn AuditFunc) *VariableService {
+	s.audit = fn
+	return s
 }
 
 // Create validates and stores a new variable as version 1 and advances the schema version.
@@ -91,7 +101,14 @@ func (s *VariableService) Create(ctx context.Context, actorID string, in domain.
 			return err
 		}
 		out, err = s.repo.Insert(ctx, v, sv, actorID)
-		return err // on ErrCodeTaken the advance is rolled back with the transaction
+		if err != nil {
+			return err
+		}
+		if s.audit != nil {
+			return s.audit(ctx, "DICTIONARY_VARIABLE_CREATED", "DICTIONARY_VARIABLE", out.Code, actorID,
+				map[string]any{"version": out.Version, "schema_version": sv, "origin": string(out.Origin)})
+		}
+		return nil
 	})
 	return out, err
 }
@@ -133,7 +150,14 @@ func (s *VariableService) Update(ctx context.Context, actorID, code string, c do
 		}
 		next.Version = current.Version + 1
 		out, err = s.repo.InsertVersion(ctx, next, sv, actorID)
-		return err
+		if err != nil {
+			return err
+		}
+		if s.audit != nil {
+			return s.audit(ctx, "DICTIONARY_VARIABLE_UPDATED", "DICTIONARY_VARIABLE", out.Code, actorID,
+				map[string]any{"version": out.Version, "schema_version": sv, "origin": string(out.Origin)})
+		}
+		return nil
 	})
 	return out, err
 }

@@ -79,8 +79,10 @@ func registerTestRoutes() {
 		return ctx.Response().Json(http.StatusOK, http.Json{"ok": true})
 	}
 
-	users := identityinfra.NewUserRepository(database.NewManager(facades.DB()))
-	authService := identityapp.NewAuthService(users, identityinfra.NewPasswordHasher(facades.Hash(), 0, time.Second))
+	identityDB := database.NewManager(facades.DB())
+	users := identityinfra.NewUserRepository(identityDB)
+	authService := identityapp.NewAuthService(users, identityinfra.NewPasswordHasher(facades.Hash(), 0, time.Second)).
+		WithSessions(users, identityDB)
 	authenticate := middleware.NewAuthenticate(authService)
 
 	for _, p := range domain.AllPermissions() {

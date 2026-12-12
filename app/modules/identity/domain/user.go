@@ -1,5 +1,7 @@
 package domain
 
+import "time"
+
 // User is the stored identity. PasswordHash never leaves the identity module.
 type User struct {
 	ID           string
@@ -8,7 +10,13 @@ type User struct {
 	Active       bool
 	Roles        []Role
 	// ApprovalScopes narrow the approver role (SYSTEM_DESIGN.md 11.1, RF-019).
-	ApprovalScopes []ApprovalScope
+	ApprovalScopes      []ApprovalScope
+	TokenVersion        int64
+	TokensValidAfter    *time.Time
+	FailedLoginAttempts int
+	LockedUntil         *time.Time
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
 }
 
 // Principal is the authenticated caller attached to a request. It carries no credentials.
@@ -19,6 +27,31 @@ type Principal struct {
 	Username       string
 	Roles          []Role
 	ApprovalScopes []ApprovalScope
+	TokenVersion   int64
+	// APIClientID is non-empty when authenticated via a scoped API key (SEC-03).
+	APIClientID string
+	// AllowedProducts scopes an API client to specific product codes. Nil when unscoped (JWT user).
+	AllowedProducts []string
+	RateLimitPerMin int
+	RateLimitBurst  int
+}
+
+// IsAPIClient reports whether the caller authenticated with an API client key.
+func (p Principal) IsAPIClient() bool {
+	return p.APIClientID != ""
+}
+
+// CanAccessProduct reports whether the caller may evaluate or read decisions for productCode.
+func (p Principal) CanAccessProduct(productCode string) bool {
+	if !p.IsAPIClient() {
+		return true
+	}
+	for _, allowed := range p.AllowedProducts {
+		if allowed == productCode {
+			return true
+		}
+	}
+	return false
 }
 
 // HasApprovalScope reports whether the principal holds the approval scope.
@@ -62,5 +95,5 @@ func (u User) Principal() Principal {
 	copy(roles, u.Roles)
 	scopes := make([]ApprovalScope, len(u.ApprovalScopes))
 	copy(scopes, u.ApprovalScopes)
-	return Principal{UserID: u.ID, Username: u.Username, Roles: roles, ApprovalScopes: scopes}
+	return Principal{UserID: u.ID, Username: u.Username, Roles: roles, ApprovalScopes: scopes, TokenVersion: u.TokenVersion}
 }

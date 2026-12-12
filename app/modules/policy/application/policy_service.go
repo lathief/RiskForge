@@ -6,8 +6,12 @@ import (
 	"errors"
 
 	"github.com/lathief/RiskForge/app/modules/policy/domain"
+	"github.com/lathief/RiskForge/app/platform/logging"
 	"github.com/lathief/RiskForge/app/platform/tx"
 )
+
+// AuditFunc records one policy draft event in the caller's transaction.
+type AuditFunc func(ctx context.Context, action, aggregateType, aggregateID, actorID string, data map[string]any) error
 
 var (
 	ErrPolicyNotFound  = errors.New("policy not found")
@@ -148,10 +152,27 @@ type PolicyService struct {
 	products ProductLookup
 	dict     DictionaryReader
 	tx       tx.Manager
+	audit    AuditFunc
 }
 
 func NewPolicyService(repo PolicyRepository, products ProductLookup, dict DictionaryReader, txm tx.Manager) *PolicyService {
 	return &PolicyService{repo: repo, products: products, dict: dict, tx: txm}
+}
+
+// WithAudit attaches an append-only audit recorder for policy draft lifecycle mutations.
+func (s *PolicyService) WithAudit(fn AuditFunc) *PolicyService {
+	s.audit = fn
+	return s
+}
+
+func (s *PolicyService) recordDraftAudit(ctx context.Context, action, versionID, actorID string, data map[string]any) error {
+	if s.audit == nil {
+		return nil
+	}
+	if actorID == "" {
+		actorID = logging.ActorIDFrom(ctx)
+	}
+	return s.audit(ctx, action, "POLICY_DRAFT", versionID, actorID, data)
 }
 
 // Create opens the policy package for a product and scope and its first draft (version 1).
@@ -183,7 +204,12 @@ func (s *PolicyService) Create(ctx context.Context, actorID string, in domain.Ne
 			return err
 		}
 		ver, err = s.repo.InsertDraft(ctx, pkg.ID, req.Description, "", dictVersion, actorID)
-		return err
+		if err != nil {
+			return err
+		}
+		return s.recordDraftAudit(ctx, "POLICY_DRAFT_CREATED", ver.ID, actorID, map[string]any{
+			"package_id": pkg.ID, "product_code": pkg.ProductCode, "policy_scope": pkg.Scope, "version_number": ver.Number,
+		})
 	})
 	if err != nil {
 		return domain.Package{}, domain.Version{}, err
@@ -276,7 +302,12 @@ func (s *PolicyService) Clone(ctx context.Context, actorID, packageID string, in
 		if err := s.repo.CopyMatrix(ctx, source.ID, out.ID); err != nil {
 			return err
 		}
-		return s.repo.CopyTestCases(ctx, source.ID, out.ID)
+		if err := s.repo.CopyTestCases(ctx, source.ID, out.ID); err != nil {
+			return err
+		}
+		return s.recordDraftAudit(ctx, "POLICY_DRAFT_CLONED", out.ID, actorID, map[string]any{
+			"package_id": pkg.ID, "version_number": out.Number, "based_on_version_id": source.ID,
+		})
 	})
 	return out, err
 }
@@ -340,7 +371,12 @@ func (s *PolicyService) UpdateDraft(ctx context.Context, id string, c domain.Cha
 			return nil
 		}
 		out, err = s.repo.UpdateDraft(ctx, next)
-		return err
+		if err != nil {
+			return err
+		}
+		return s.recordDraftAudit(ctx, "POLICY_DRAFT_UPDATED", out.ID, "", map[string]any{
+			"component": "metadata", "dictionary_schema_version": out.DictionarySchemaVersion,
+		})
 	})
 	return out, err
 }

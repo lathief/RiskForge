@@ -3,6 +3,7 @@ package controllers
 import (
 	"errors"
 	"sort"
+	"time"
 
 	"github.com/goravel/framework/contracts/http"
 
@@ -71,6 +72,112 @@ func (c *SimulationController) Simulate(ctx http.Context) http.Response {
 			Checksum: nonEmpty(t.Checksum),
 		},
 		outcomeResponse: toOutcomeResponse(result.Outcome),
+	})
+}
+
+type backtestCountsResponse struct {
+	Approve      int     `json:"approve"`
+	Refer        int     `json:"refer"`
+	Reject       int     `json:"reject"`
+	ApprovalRate float64 `json:"approval_rate"`
+}
+
+type backtestConfusionMatrixResponse struct {
+	Approve map[string]int `json:"APPROVE"`
+	Refer   map[string]int `json:"REFER"`
+	Reject  map[string]int `json:"REJECT"`
+}
+
+type backtestResponse struct {
+	Status            string                          `json:"status"`
+	Stored            bool                            `json:"stored"`
+	PolicyVersion     simulatedPolicyVersion          `json:"policy_version"`
+	ProductCode       string                          `json:"product_code"`
+	SampleCount       int                             `json:"sample_count"`
+	EvaluatedCount    int                             `json:"evaluated_count"`
+	SkippedCount      int                             `json:"skipped_count"`
+	ChangedCount      int                             `json:"changed_count"`
+	Baseline          backtestCountsResponse          `json:"baseline"`
+	Candidate         backtestCountsResponse          `json:"candidate"`
+	ApprovalRateDelta float64                         `json:"approval_rate_delta"`
+	ConfusionMatrix   backtestConfusionMatrixResponse `json:"confusion_matrix"`
+	DurationMS        int64                           `json:"duration_ms"`
+}
+
+// Backtest replays a slice of historical decision.runs against a candidate policy version
+// without mutating production data (FEAT-02): {"product_code"?, "from"?, "to"?, "sample_limit"?}.
+func (c *SimulationController) Backtest(ctx http.Context) http.Response {
+	req := application.BacktestRequest{VersionID: ctx.Request().Route("version_id")}
+	if ctx.Request().Origin().Body != nil {
+		var body map[string]any
+		if err := ctx.Request().Bind(&body); err == nil && body != nil {
+			var details []responses.Detail
+			for k := range body {
+				switch k {
+				case "product_code", "from", "to", "sample_limit":
+				default:
+					details = append(details, responses.Detail{Field: k, Issue: "not_allowed"})
+				}
+			}
+			if v, ok := stringField(body, "product_code", &details); ok {
+				req.ProductCode = v
+			}
+			if raw, ok := stringField(body, "from", &details); ok && raw != "" {
+				t, err := time.Parse(time.RFC3339, raw)
+				if err != nil {
+					details = append(details, responses.Detail{Field: "from", Issue: "invalid_format"})
+				} else {
+					req.From = &t
+				}
+			}
+			if raw, ok := stringField(body, "to", &details); ok && raw != "" {
+				t, err := time.Parse(time.RFC3339, raw)
+				if err != nil {
+					details = append(details, responses.Detail{Field: "to", Issue: "invalid_format"})
+				} else {
+					req.To = &t
+				}
+			}
+			if lim := intField(body, "sample_limit", &details); lim != nil {
+				if *lim < 1 || *lim > application.MaxBacktestLimit {
+					details = append(details, responses.Detail{Field: "sample_limit", Issue: "must_be_between_1_and_2000"})
+				} else {
+					req.SampleLimit = *lim
+				}
+			}
+			if len(details) > 0 {
+				sort.SliceStable(details, func(i, j int) bool { return details[i].Field < details[j].Field })
+				return responses.ValidationError(ctx, "invalid backtest request", details...)
+			}
+		}
+	}
+
+	result, err := c.service.Backtest(ctx.Context(), req)
+	if err != nil {
+		return c.fail(ctx, err)
+	}
+	t := result.Target
+	return ctx.Response().Json(http.StatusOK, backtestResponse{
+		Status: "BACKTESTED",
+		Stored: false,
+		PolicyVersion: simulatedPolicyVersion{
+			ID: t.VersionID, Number: t.VersionNumber, Status: t.Status, ProductCode: t.ProductCode, Scope: t.Scope,
+			Checksum: nonEmpty(t.Checksum),
+		},
+		ProductCode:       result.ProductCode,
+		SampleCount:       result.SampleCount,
+		EvaluatedCount:    result.EvaluatedCount,
+		SkippedCount:      result.SkippedCount,
+		ChangedCount:      result.ChangedCount,
+		Baseline:          backtestCountsResponse(result.Baseline),
+		Candidate:         backtestCountsResponse(result.Candidate),
+		ApprovalRateDelta: result.ApprovalRateDelta,
+		ConfusionMatrix: backtestConfusionMatrixResponse{
+			Approve: result.ConfusionMatrix.Approve,
+			Refer:   result.ConfusionMatrix.Refer,
+			Reject:  result.ConfusionMatrix.Reject,
+		},
+		DurationMS: result.DurationMS,
 	})
 }
 

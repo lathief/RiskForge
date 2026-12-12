@@ -162,7 +162,7 @@ func hasSuccess(codes []string) bool {
 // document it, so a client knows to honour Retry-After.
 func (s *ContractParityTestSuite) TestRateLimitedOperationsDocument429() {
 	_, ops, _ := s.documented()
-	for _, id := range []string{"login", "evaluateDecision", "simulatePolicyVersion", "validatePolicyVersion", "diffPolicyVersion", "reviewApprovalRequest"} {
+	for _, id := range []string{"login", "refreshToken", "evaluateDecision", "simulatePolicyVersion", "backtestPolicyVersion", "validatePolicyVersion", "diffPolicyVersion", "reviewApprovalRequest"} {
 		found := false
 		for key, op := range ops {
 			if op.OperationID == id {

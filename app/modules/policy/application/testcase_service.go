@@ -49,12 +49,16 @@ func (s *PolicyService) ReplaceTestCases(ctx context.Context, versionID string, 
 		if err != nil {
 			return err
 		}
+		scorecard, err := s.repo.GetScorecard(ctx, versionID)
+		if err != nil {
+			return err
+		}
 		matrix, err := s.repo.GetMatrix(ctx, versionID)
 		if err != nil {
 			return err
 		}
 		next, err := domain.ValidateTestCases(inputs, domain.TestCaseContext{
-			Dictionary: dictionary, Rules: rules, Matrix: matrix,
+			Dictionary: dictionary, Rules: rules, Scorecard: scorecard, Matrix: matrix,
 			CheckInput: func(facts map[string]any) []domain.FieldError { return s.dict.CheckInput(dictionary, facts) },
 		})
 		if err != nil {
@@ -76,7 +80,12 @@ func (s *PolicyService) ReplaceTestCases(ctx context.Context, versionID string, 
 		}
 		cases = next
 		out, err = s.repo.FindVersion(ctx, versionID, false)
-		return err
+		if err != nil {
+			return err
+		}
+		return s.recordDraftAudit(ctx, "POLICY_DRAFT_UPDATED", versionID, "", map[string]any{
+			"component": "test_cases", "case_count": len(next),
+		})
 	})
 	if err != nil {
 		return domain.Version{}, nil, err

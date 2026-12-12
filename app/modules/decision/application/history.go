@@ -62,6 +62,10 @@ type HistoryFilter struct {
 	ProductCode     string
 	FinalDecision   string
 	PolicyVersionID string
+	// ClientID restricts results to one caller (used by GET /api/v1/decisions for API_CONSUMER).
+	ClientID string
+	// AllowedProducts restricts results to a scoped API client's permitted products (nil = unscoped).
+	AllowedProducts []string
 	From, To        *time.Time
 	Cursor          string
 	Page            int

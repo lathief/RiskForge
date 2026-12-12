@@ -21,7 +21,7 @@ func (s *PolicyTestSuite) otherConsumer() string {
 		 ON CONFLICT DO NOTHING`))
 	// Other suites count users and roles, so the extra user must not outlive its test.
 	s.T().Cleanup(func() {
-		s.NoError(db.Statement(`TRUNCATE TABLE decision.rule_traces, decision.runs, decision.requests`))
+		s.NoError(db.Statement(`TRUNCATE TABLE audit.events, decision.rule_traces, decision.runs, decision.requests`))
 		s.NoError(db.Statement(`DELETE FROM identity.user_roles WHERE user_id IN (SELECT id FROM identity.users WHERE username = 'other_consumer')`))
 		s.NoError(db.Statement(`DELETE FROM identity.users WHERE username = 'other_consumer'`))
 	})

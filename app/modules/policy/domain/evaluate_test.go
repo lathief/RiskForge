@@ -129,11 +129,17 @@ func TestMatrixRejectOutranksASoftRefer(t *testing.T) {
 	assert.Equal(t, "D", res.RiskGrade)
 	assert.Equal(t, DecisionReject, res.FinalDecision)
 	assert.True(t, res.ReferFlag)
-	assert.Equal(t, []string{"SLIK_REVIEW_REQUIRED"}, res.ReasonCodes)
+	assert.Equal(t, []string{
+		"SLIK_REVIEW_REQUIRED",
+		"SCORE_FACTOR_DSR",
+		"SCORE_FACTOR_EMPLOYMENT_TENURE",
+		"SCORE_FACTOR_AGE_GROUP",
+	}, res.ReasonCodes)
 }
 
 func TestAMatrixReferNeedsNoFlag(t *testing.T) {
 	// 350 + 60 + 70 + 30 = 510: row B, REFER, with every RAC rule passing.
+	// Ranked shortfalls: dsr (150-70=80), employment_tenure (100-30=70), age_group (85-60=25).
 	f := happyFacts()
 	f["age_years"] = rat("50")
 	f["dsr_ratio"] = rat("2/5")
@@ -143,7 +149,64 @@ func TestAMatrixReferNeedsNoFlag(t *testing.T) {
 	assert.Equal(t, "510.00", res.TotalScore)
 	assert.Equal(t, DecisionRefer, res.FinalDecision)
 	assert.False(t, res.ReferFlag)
-	assert.Empty(t, res.ReasonCodes, "the matrix has no reason codes")
+	assert.Equal(t, []string{
+		"SCORE_FACTOR_DSR",
+		"SCORE_FACTOR_EMPLOYMENT_TENURE",
+		"SCORE_FACTOR_AGE_GROUP",
+	}, res.ReasonCodes)
+}
+
+func TestAdverseActionReasonCodesTieBreakAndCapAtFour(t *testing.T) {
+	dict := []DictionaryVariable{
+		{Code: "v1", Type: "INTEGER", Origin: "INPUT", Required: true},
+		{Code: "v2", Type: "INTEGER", Origin: "INPUT", Required: true},
+		{Code: "v3", Type: "INTEGER", Origin: "INPUT", Required: true},
+		{Code: "v4", Type: "INTEGER", Origin: "INPUT", Required: true},
+		{Code: "v5", Type: "INTEGER", Origin: "INPUT", Required: true},
+	}
+	makeChar := func(code, variable, low, high string) CharacteristicInput {
+		return CharacteristicInput{
+			Code: code, Variable: variable,
+			Bins: []BinInput{
+				{MaxValue: ptr("10"), Points: low},
+				{MinValue: ptr("10"), Points: high},
+			},
+		}
+	}
+	sc, err := ValidateScorecard(ScorecardInput{
+		BaseScore: "0",
+		Characteristics: []CharacteristicInput{
+			makeChar("char_alpha", "v1", "10", "50"), // shortfall 40, awarded 10
+			makeChar("char_beta", "v2", "0", "40"),   // shortfall 40, awarded 0 (beats alpha on lower awarded!)
+			makeChar("char_gamma", "v3", "0", "40"),  // shortfall 40, awarded 0 (after beta by order)
+			makeChar("char_delta", "v4", "20", "80"), // shortfall 60 (highest shortfall -> #1!)
+			makeChar("char_eps", "v5", "5", "15"),    // shortfall 10 (5th -> capped out by MaxAdverseActionReasons=4)
+		},
+	}, dict)
+	require.NoError(t, err)
+	m, err := ValidateMatrix([]MatrixRowInput{{Grade: "D", Decision: "REJECT"}}, RangeOf(sc))
+	require.NoError(t, err)
+	p, err := CompilePolicy(Content{Scorecard: sc, Matrix: m}, dict)
+	require.NoError(t, err)
+
+	res, err := p.Evaluate(ruleengine.Facts{
+		"v1": rat("1"), "v2": rat("1"), "v3": rat("1"), "v4": rat("1"), "v5": rat("1"),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, DecisionReject, res.FinalDecision)
+	assert.Equal(t, []string{
+		"SCORE_FACTOR_CHAR_DELTA",
+		"SCORE_FACTOR_CHAR_BETA",
+		"SCORE_FACTOR_CHAR_GAMMA",
+		"SCORE_FACTOR_CHAR_ALPHA",
+	}, res.ReasonCodes)
+
+	// Characteristics that already achieved their top bin (zero shortfall) are not reported as adverse factors.
+	resTop, err := p.Evaluate(ruleengine.Facts{
+		"v1": rat("20"), "v2": rat("20"), "v3": rat("20"), "v4": rat("20"), "v5": rat("20"),
+	})
+	require.NoError(t, err)
+	assert.Empty(t, resTop.ReasonCodes)
 }
 
 func TestPrecedence(t *testing.T) {

@@ -7,6 +7,7 @@ import "context"
 const (
 	RequestIDKey = "request_id"
 	ModuleKey    = "module"
+	ActorIDKey   = "actor_id"
 )
 
 // ModulePlatform labels framework-level traffic (health, 404, startup) and unlabelled queries.
@@ -30,4 +31,13 @@ func ModuleFrom(ctx context.Context) string {
 		return m
 	}
 	return ModulePlatform
+}
+
+// ActorIDFrom returns the authenticated user ID carried by ctx, or "".
+func ActorIDFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	id, _ := ctx.Value(ActorIDKey).(string)
+	return id
 }

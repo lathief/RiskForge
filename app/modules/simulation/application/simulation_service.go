@@ -71,9 +71,10 @@ type Result struct {
 	Outcome decision.Outcome
 }
 
-// Service runs simulations.
+// Service runs single-applicant simulations and historical portfolio backtests.
 type Service struct {
-	source Source
+	source  Source
+	samples SampleSource
 }
 
 func NewService(source Source) *Service { return &Service{source: source} }
