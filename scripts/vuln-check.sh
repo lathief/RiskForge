@@ -34,7 +34,7 @@ for arg in "$@"; do
   esac
 done
 GO_IMAGE="${GO_IMAGE:-golang:1.26-bookworm}"
-GOVULNCHECK_VERSION="${GOVULNCHECK_VERSION:-v1.1.4}"
+GOVULNCHECK_VERSION="${GOVULNCHECK_VERSION:-v1.11.0}"
 TRIVY_IMAGE="${TRIVY_IMAGE:-aquasec/trivy:0.58.1}"
 BASELINE="scripts/vuln-baseline.txt"
 export MSYS_NO_PATHCONV=1
