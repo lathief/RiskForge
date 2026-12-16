@@ -42,7 +42,7 @@ func (f *fakeBootstrapRepo) Insert(_ context.Context, username, passwordHash str
 type fakeHasher struct{}
 
 func (fakeHasher) Check(context.Context, string, string) (bool, error) { return true, nil }
-func (fakeHasher) Make(raw string) (string, error)    { return "hash:" + raw, nil }
+func (fakeHasher) Make(raw string) (string, error)                     { return "hash:" + raw, nil }
 
 type fakeTx struct{}
 
