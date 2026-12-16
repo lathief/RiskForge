@@ -1,16 +1,24 @@
 package feature
 
 import (
+	"context"
+	"errors"
 	"os"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/goravel/framework/contracts/http"
 	contractstesting "github.com/goravel/framework/contracts/testing/http"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/lathief/RiskForge/app/facades"
+	auditapp "github.com/lathief/RiskForge/app/modules/audit/application"
+	auditinfra "github.com/lathief/RiskForge/app/modules/audit/infrastructure"
+	identityapp "github.com/lathief/RiskForge/app/modules/identity/application"
+	identityinfra "github.com/lathief/RiskForge/app/modules/identity/infrastructure"
+	"github.com/lathief/RiskForge/app/platform/database"
 	"github.com/lathief/RiskForge/database/seeders"
 	"github.com/lathief/RiskForge/tests"
 )
@@ -269,16 +277,27 @@ func (s *UserManagementTestSuite) TestConcurrentFailedLoginsEnforceAtomicLockout
 	s.Require().NoError(err)
 	userID := created["id"].(string)
 
+	dbMgr := database.NewManager(facades.DB()).WithModule("identity")
+	userRepo := identityinfra.NewUserRepository(dbMgr)
+	hasher := identityinfra.NewPasswordHasher(facades.Hash(), 32, 2*time.Second)
+	authSvc := identityapp.NewAuthService(userRepo, hasher).
+		WithSessions(userRepo, dbMgr).
+		WithLockout(identityapp.DefaultLockoutConfig())
+
 	const workers = 20
 	var wg sync.WaitGroup
-	for range workers {
+	errs := make([]error, workers)
+	for i := range workers {
 		wg.Add(1)
-		go func() {
+		go func(idx int) {
 			defer wg.Done()
-			s.loginRaw("phase3_lockout_race", "wrong-password-123").AssertUnauthorized()
-		}()
+			_, errs[idx] = authSvc.Authenticate(context.Background(), "phase3_lockout_race", "wrong-password-123")
+		}(i)
 	}
 	wg.Wait()
+	for _, authErr := range errs {
+		s.ErrorIs(authErr, identityapp.ErrInvalidCredentials)
+	}
 
 	showResp, err := s.req(s.adminToken).Get("/api/v1/users/" + userID)
 	s.Require().NoError(err)
@@ -293,8 +312,6 @@ func (s *UserManagementTestSuite) TestConcurrentFailedLoginsEnforceAtomicLockout
 }
 
 func (s *UserManagementTestSuite) TestConcurrentAdminDeactivationPreservesAtLeastOneAdmin() {
-	// Temporarily deactivate demo_admin? No, create two fresh admins and test when only 2 admins exist,
-	// or test two admins concurrently attempting to deactivate each other with demo_admin inactive during the race.
 	respA, err := s.req(s.adminToken).Post("/api/v1/users", strings.NewReader(
 		`{"username":"phase3_admin_a","password":"strong-password-123","roles":["ADMIN"]}`))
 	s.Require().NoError(err)
@@ -310,7 +327,6 @@ func (s *UserManagementTestSuite) TestConcurrentAdminDeactivationPreservesAtLeas
 	idB := bodyB["id"].(string)
 
 	tokA := s.loginToken("phase3_admin_a", "strong-password-123")
-	tokB := s.loginToken("phase3_admin_b", "strong-password-123")
 
 	// Deactivate demo_admin so exactly 2 active admins remain (admin_a and admin_b).
 	var demoAdminIDs []string
@@ -322,35 +338,40 @@ func (s *UserManagementTestSuite) TestConcurrentAdminDeactivationPreservesAtLeas
 	s.Require().NoError(err)
 	deactDemo.AssertOk()
 
+	dbMgr := database.NewManager(facades.DB()).WithModule("identity")
+	userRepo := identityinfra.NewUserRepository(dbMgr)
+	hasher := identityinfra.NewPasswordHasher(facades.Hash(), 8, 2*time.Second)
+	auditLog := identityinfra.NewAuditLog(auditapp.NewRecorder(auditinfra.NewEventRepository(dbMgr)))
+	userSvc := identityapp.NewUserService(userRepo, hasher, dbMgr, auditLog)
+
 	// Admin A and Admin B concurrently try to deactivate each other.
-	statuses := make([]int, 2)
+	inactive := false
+	errs := make([]error, 2)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		r, rErr := s.req(tokA).Patch("/api/v1/users/"+idB, strings.NewReader(`{"active":false}`))
-		s.Require().NoError(rErr)
-		statuses[0] = r.GetStatusCode()
+		_, errs[0] = userSvc.Update(context.Background(), idA, idB, identityapp.UpdateUserInput{Active: &inactive})
 	}()
 	go func() {
 		defer wg.Done()
-		r, rErr := s.req(tokB).Patch("/api/v1/users/"+idA, strings.NewReader(`{"active":false}`))
-		s.Require().NoError(rErr)
-		statuses[1] = r.GetStatusCode()
+		_, errs[1] = userSvc.Update(context.Background(), idB, idA, identityapp.UpdateUserInput{Active: &inactive})
 	}()
 	wg.Wait()
 
-	okCount, conflictCount := 0, 0
-	for _, st := range statuses {
-		switch st {
-		case http.StatusOK:
+	okCount, lastAdminCount := 0, 0
+	for _, uErr := range errs {
+		switch {
+		case uErr == nil:
 			okCount++
-		case http.StatusConflict:
-			conflictCount++
+		case errors.Is(uErr, identityapp.ErrLastAdmin):
+			lastAdminCount++
+		default:
+			s.Failf("unexpected error", "%v", uErr)
 		}
 	}
 	s.Equal(1, okCount, "exactly one deactivation must succeed")
-	s.Equal(1, conflictCount, "the concurrent peer must be blocked with 409 LAST_ADMIN_PROTECTED")
+	s.Equal(1, lastAdminCount, "the concurrent peer must be blocked with ErrLastAdmin")
 
 	var activeAdmins []int
 	s.Require().NoError(facades.DB().Select(&activeAdmins,
