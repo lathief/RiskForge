@@ -33,7 +33,6 @@ func Boot() contractsfoundation.Application {
 		}).
 		WithRouting(func() {
 			routes.Api()
-			routes.Grpc()
 		}).
 		WithProviders(Providers).
 		// Drain before the HTTP server (-100), close DB pool after the HTTP server (+50).

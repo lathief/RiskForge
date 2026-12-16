@@ -111,6 +111,8 @@ func captureRequest(ctx http.Context, start time.Time) logging.ActivityEntry {
 		RequestAt:      start.UTC().Format(time.RFC3339Nano),
 	}
 	entry.RequestID, _ = ctx.Value(ctxkeys.RequestID).(string)
+	entry.TraceID, _ = ctx.Value(ctxkeys.TraceID).(string)
+	entry.SpanID, _ = ctx.Value(ctxkeys.SpanID).(string)
 	return entry
 }
 

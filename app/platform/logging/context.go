@@ -6,6 +6,8 @@ import "context"
 // stores values by key and exposes them through ctx.Context(); app/http/ctxkeys reuses them.
 const (
 	RequestIDKey = "request_id"
+	TraceIDKey   = "trace_id"
+	SpanIDKey    = "span_id"
 	ModuleKey    = "module"
 	ActorIDKey   = "actor_id"
 )
@@ -39,5 +41,23 @@ func ActorIDFrom(ctx context.Context) string {
 		return ""
 	}
 	id, _ := ctx.Value(ActorIDKey).(string)
+	return id
+}
+
+// TraceIDFrom returns the W3C traceparent trace ID carried by ctx, or "".
+func TraceIDFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	id, _ := ctx.Value(TraceIDKey).(string)
+	return id
+}
+
+// SpanIDFrom returns the W3C traceparent span ID carried by ctx, or "".
+func SpanIDFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	id, _ := ctx.Value(SpanIDKey).(string)
 	return id
 }
