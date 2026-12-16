@@ -295,11 +295,3 @@ func policyServiceError(ctx http.Context, op string, err error) http.Response {
 		return responses.Internal(ctx)
 	}
 }
-
-// bindOptionalObject is bindObject for endpoints whose body may be omitted entirely.
-func bindOptionalObject(ctx http.Context, allowed map[string]bool) (map[string]any, http.Response) {
-	if ctx.Request().Header("Content-Length", "0") == "0" {
-		return map[string]any{}, nil
-	}
-	return bindObject(ctx, allowed)
-}

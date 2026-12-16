@@ -107,52 +107,46 @@ type backtestResponse struct {
 // Backtest replays a slice of historical decision.runs against a candidate policy version
 // without mutating production data (FEAT-02): {"product_code"?, "from"?, "to"?, "sample_limit"?}.
 func (c *SimulationController) Backtest(ctx http.Context) http.Response {
+	body, resp := bindOptionalObject(ctx, map[string]bool{
+		"product_code": true, "from": true, "to": true, "sample_limit": true,
+	})
+	if resp != nil {
+		return resp
+	}
 	req := application.BacktestRequest{
 		ActorID:   actorID(ctx),
 		VersionID: ctx.Request().Route("version_id"),
 	}
-	if ctx.Request().Origin().Body != nil {
-		var body map[string]any
-		if err := ctx.Request().Bind(&body); err == nil && body != nil {
-			var details []responses.Detail
-			for k := range body {
-				switch k {
-				case "product_code", "from", "to", "sample_limit":
-				default:
-					details = append(details, responses.Detail{Field: k, Issue: "not_allowed"})
-				}
-			}
-			if v, ok := stringField(body, "product_code", &details); ok {
-				req.ProductCode = v
-			}
-			if raw, ok := stringField(body, "from", &details); ok && raw != "" {
-				t, err := time.Parse(time.RFC3339, raw)
-				if err != nil {
-					details = append(details, responses.Detail{Field: "from", Issue: "invalid_format"})
-				} else {
-					req.From = &t
-				}
-			}
-			if raw, ok := stringField(body, "to", &details); ok && raw != "" {
-				t, err := time.Parse(time.RFC3339, raw)
-				if err != nil {
-					details = append(details, responses.Detail{Field: "to", Issue: "invalid_format"})
-				} else {
-					req.To = &t
-				}
-			}
-			if lim := intField(body, "sample_limit", &details); lim != nil {
-				if *lim < application.MinBacktestSampleSize || *lim > application.MaxBacktestLimit {
-					details = append(details, responses.Detail{Field: "sample_limit", Issue: "must_be_between_20_and_2000"})
-				} else {
-					req.SampleLimit = *lim
-				}
-			}
-			if len(details) > 0 {
-				sort.SliceStable(details, func(i, j int) bool { return details[i].Field < details[j].Field })
-				return responses.ValidationError(ctx, "invalid backtest request", details...)
-			}
+	var details []responses.Detail
+	if v, ok := stringField(body, "product_code", &details); ok {
+		req.ProductCode = v
+	}
+	if raw, ok := stringField(body, "from", &details); ok && raw != "" {
+		t, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			details = append(details, responses.Detail{Field: "from", Issue: "invalid_format"})
+		} else {
+			req.From = &t
 		}
+	}
+	if raw, ok := stringField(body, "to", &details); ok && raw != "" {
+		t, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			details = append(details, responses.Detail{Field: "to", Issue: "invalid_format"})
+		} else {
+			req.To = &t
+		}
+	}
+	if lim := intField(body, "sample_limit", &details); lim != nil {
+		if *lim < application.MinBacktestSampleSize || *lim > application.MaxBacktestLimit {
+			details = append(details, responses.Detail{Field: "sample_limit", Issue: "must_be_between_20_and_2000"})
+		} else {
+			req.SampleLimit = *lim
+		}
+	}
+	if len(details) > 0 {
+		sort.SliceStable(details, func(i, j int) bool { return details[i].Field < details[j].Field })
+		return responses.ValidationError(ctx, "invalid backtest request", details...)
 	}
 
 	result, err := c.service.Backtest(ctx.Context(), req)

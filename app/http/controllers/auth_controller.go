@@ -139,30 +139,23 @@ func (c *AuthController) Logout(ctx http.Context) http.Response {
 	if !ok {
 		return responses.Unauthenticated(ctx)
 	}
+	body, resp := bindOptionalObject(ctx, map[string]bool{"refresh_token": true, "all_sessions": true})
+	if resp != nil {
+		return resp
+	}
 	var (
 		refreshToken string
 		allSessions  bool
+		details      []responses.Detail
 	)
-	if raw := ctx.Request().Origin().Body; raw != nil {
-		// Allow an empty body; when a body is present, validate its JSON shape strictly.
-		var body map[string]any
-		if err := ctx.Request().Bind(&body); err == nil && body != nil {
-			var details []responses.Detail
-			for k := range body {
-				if k != "refresh_token" && k != "all_sessions" {
-					details = append(details, responses.Detail{Field: k, Issue: "not_allowed"})
-				}
-			}
-			if rt, has := stringField(body, "refresh_token", &details); has {
-				refreshToken = rt
-			}
-			if b := boolField(body, "all_sessions", &details); b != nil {
-				allSessions = *b
-			}
-			if len(details) > 0 {
-				return responses.ValidationError(ctx, "invalid logout request", details...)
-			}
-		}
+	if rt, has := stringField(body, "refresh_token", &details); has {
+		refreshToken = rt
+	}
+	if b := boolField(body, "all_sessions", &details); b != nil {
+		allSessions = *b
+	}
+	if len(details) > 0 {
+		return responses.ValidationError(ctx, "invalid logout request", details...)
 	}
 
 	tokenID, _ := ctx.Value(ctxkeys.TokenID).(string)
