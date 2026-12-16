@@ -53,6 +53,8 @@ type UpdateUserInput struct {
 type UserAdminRepository interface {
 	UserRepository
 	FindByIDForUpdate(ctx context.Context, id string) (domain.User, error)
+	IsAPIClientUser(ctx context.Context, userID string) (bool, error)
+	LockAdmins(ctx context.Context) error
 	List(ctx context.Context, f UserListFilter) ([]domain.User, int64, error)
 	Insert(ctx context.Context, username, passwordHash string, active bool, roles []domain.Role, scopes []domain.ApprovalScope) (domain.User, error)
 	UpdateLifecycle(ctx context.Context, id string, active bool, passwordHash *string, unlock bool, revokeSessions bool, now time.Time) (domain.User, error)
@@ -105,6 +107,8 @@ func (s *UserService) Create(ctx context.Context, actorID string, in CreateUserI
 		fields = append(fields, domain.FieldError{Field: "username", Issue: "required"})
 	case !domain.IsValidUsername(username):
 		fields = append(fields, domain.FieldError{Field: "username", Issue: "invalid_format"})
+	case isServiceAccountUsername(username):
+		fields = append(fields, domain.FieldError{Field: "username", Issue: "reserved_prefix"})
 	}
 	fields = append(fields, domain.ValidatePassword(in.Password)...)
 
@@ -171,8 +175,16 @@ func (s *UserService) Update(ctx context.Context, actorID, userID string, in Upd
 	now := s.now().UTC()
 	var updated domain.User
 	err := s.tx.WithinTransaction(ctx, func(ctx context.Context) error {
+		if in.Active != nil && !*in.Active {
+			if err := s.repo.LockAdmins(ctx); err != nil {
+				return err
+			}
+		}
 		current, err := s.repo.FindByIDForUpdate(ctx, userID)
 		if err != nil {
+			return err
+		}
+		if err := s.rejectServiceAccount(ctx, current); err != nil {
 			return err
 		}
 		nextActive := current.Active
@@ -222,11 +234,19 @@ func (s *UserService) ReplaceRoles(ctx context.Context, actorID, userID string, 
 
 	var updated domain.User
 	err = s.tx.WithinTransaction(ctx, func(ctx context.Context) error {
+		nextHasAdmin := containsRole(roles, domain.RoleAdmin)
+		if !nextHasAdmin {
+			if err := s.repo.LockAdmins(ctx); err != nil {
+				return err
+			}
+		}
 		current, err := s.repo.FindByIDForUpdate(ctx, userID)
 		if err != nil {
 			return err
 		}
-		nextHasAdmin := containsRole(roles, domain.RoleAdmin)
+		if err := s.rejectServiceAccount(ctx, current); err != nil {
+			return err
+		}
 		if current.ID == actorID && !nextHasAdmin {
 			return ErrSelfModification
 		}
@@ -263,6 +283,9 @@ func (s *UserService) ReplaceApprovalScopes(ctx context.Context, actorID, userID
 		if err != nil {
 			return err
 		}
+		if err := s.rejectServiceAccount(ctx, current); err != nil {
+			return err
+		}
 		scopes, err := domain.ParseAndValidateApprovalScopes(current.Roles, rawScopes)
 		if err != nil {
 			return err
@@ -280,6 +303,24 @@ func (s *UserService) ReplaceApprovalScopes(ctx context.Context, actorID, userID
 		return nil
 	})
 	return updated, err
+}
+
+func isServiceAccountUsername(username string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(username)), "svc_client_")
+}
+
+func (s *UserService) rejectServiceAccount(ctx context.Context, u domain.User) error {
+	if isServiceAccountUsername(u.Username) {
+		return ErrServiceUserManagedByAPIClient
+	}
+	managed, err := s.repo.IsAPIClientUser(ctx, u.ID)
+	if err != nil {
+		return err
+	}
+	if managed {
+		return ErrServiceUserManagedByAPIClient
+	}
+	return nil
 }
 
 func asValidationError(err error, target **domain.ValidationError) bool {

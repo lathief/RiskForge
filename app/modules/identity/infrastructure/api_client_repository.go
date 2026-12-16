@@ -32,14 +32,15 @@ type apiClientRow struct {
 	Products              string     `db:"products"`
 }
 
-const selectAPIClient = `SELECT c.id::text AS id, c.user_id::text AS user_id, c.name, c.active,
+const selectAPIClient = `SELECT c.id::text AS id, c.user_id::text AS user_id, c.name, (c.active AND u.active) AS active,
 	c.primary_key_prefix, c.primary_key_hash,
 	c.secondary_key_prefix, c.secondary_key_hash, c.secondary_key_expires_at,
 	c.rate_limit_per_min, c.rate_limit_burst,
 	c.created_by::text AS created_by, c.created_at, c.updated_at, c.revoked_at,
 	COALESCE((SELECT json_agg(p.product_code ORDER BY p.product_code)
 	            FROM identity.api_client_products p WHERE p.api_client_id = c.id)::text, '[]') AS products
-	FROM identity.api_clients c`
+	FROM identity.api_clients c
+	JOIN identity.users u ON u.id = c.user_id`
 
 // APIClientRepository reads and writes identity.api_clients and identity.api_client_products.
 type APIClientRepository struct {
@@ -55,7 +56,7 @@ func NewAPIClientRepository(db *database.Manager) *APIClientRepository {
 func (r *APIClientRepository) FindByPrefix(ctx context.Context, prefix string) (domain.APIClient, error) {
 	var rows []apiClientRow
 	err := r.db.Querier(ctx).Select(&rows,
-		selectAPIClient+` WHERE c.primary_key_prefix = $1 OR c.secondary_key_prefix = $1 LIMIT 1`,
+		selectAPIClient+` WHERE (c.primary_key_prefix = $1 OR c.secondary_key_prefix = $1) AND u.active = TRUE LIMIT 1`,
 		prefix)
 	return assembleAPIClient(rows, err)
 }

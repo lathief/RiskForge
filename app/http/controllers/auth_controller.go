@@ -139,6 +139,9 @@ func (c *AuthController) Logout(ctx http.Context) http.Response {
 	if !ok {
 		return responses.Unauthenticated(ctx)
 	}
+	if principal.IsAPIClient() {
+		return responses.Forbidden(ctx)
+	}
 	body, resp := bindOptionalObject(ctx, map[string]bool{"refresh_token": true, "all_sessions": true})
 	if resp != nil {
 		return resp

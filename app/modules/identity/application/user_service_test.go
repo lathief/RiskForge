@@ -20,13 +20,42 @@ func (noopTx) WithinTransaction(ctx context.Context, fn func(context.Context) er
 	return fn(ctx)
 }
 
+type txLockKey struct{}
+
 type memSessionRepo struct {
-	mu            sync.Mutex
-	users         map[string]domain.User
-	revokedAccess map[string]bool
-	refreshTokens map[string]RefreshTokenRecord // hash -> record
-	events        []AuditEvent
-	failRecordErr error
+	mu             sync.Mutex
+	adminLock      sync.Mutex
+	users          map[string]domain.User
+	apiClientUsers map[string]bool
+	revokedAccess  map[string]bool
+	refreshTokens  map[string]RefreshTokenRecord // hash -> record
+	events         []AuditEvent
+	failRecordErr  error
+}
+
+func (m *memSessionRepo) WithinTransaction(ctx context.Context, fn func(context.Context) error) error {
+	unlocked := false
+	txCtx := context.WithValue(ctx, txLockKey{}, &unlocked)
+	defer func() {
+		if unlocked {
+			m.adminLock.Unlock()
+		}
+	}()
+	return fn(txCtx)
+}
+
+func (m *memSessionRepo) IsAPIClientUser(_ context.Context, userID string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.apiClientUsers[userID], nil
+}
+
+func (m *memSessionRepo) LockAdmins(ctx context.Context) error {
+	if flag, ok := ctx.Value(txLockKey{}).(*bool); ok && !*flag {
+		m.adminLock.Lock()
+		*flag = true
+	}
+	return nil
 }
 
 func newMemSessionRepo(users ...domain.User) *memSessionRepo {
@@ -201,6 +230,8 @@ func (m *memSessionRepo) Insert(_ context.Context, username, passwordHash string
 }
 
 func (m *memSessionRepo) UpdateLifecycle(_ context.Context, id string, active bool, passwordHash *string, unlock bool, revokeSessions bool, now time.Time) (domain.User, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	u := m.users[id]
 	u.Active = active
 	if passwordHash != nil {
@@ -219,6 +250,8 @@ func (m *memSessionRepo) UpdateLifecycle(_ context.Context, id string, active bo
 }
 
 func (m *memSessionRepo) ReplaceRoles(_ context.Context, id string, roles []domain.Role, clearScopes bool) (domain.User, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	u := m.users[id]
 	u.Roles = roles
 	if clearScopes {
@@ -229,6 +262,8 @@ func (m *memSessionRepo) ReplaceRoles(_ context.Context, id string, roles []doma
 }
 
 func (m *memSessionRepo) ReplaceApprovalScopes(_ context.Context, id string, scopes []domain.ApprovalScope) (domain.User, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	u := m.users[id]
 	u.ApprovalScopes = scopes
 	m.users[id] = u
@@ -236,6 +271,8 @@ func (m *memSessionRepo) ReplaceApprovalScopes(_ context.Context, id string, sco
 }
 
 func (m *memSessionRepo) CountActiveAdmins(_ context.Context) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	n := 0
 	for _, u := range m.users {
 		if u.Active && u.Principal().HasRole(domain.RoleAdmin) {
@@ -412,4 +449,53 @@ func TestUserServiceEnforcesSoDSelfAndLastAdminGuards(t *testing.T) {
 	// Assigning approval scopes to non-approver fails with SoDConflictError
 	_, err = svc.ReplaceApprovalScopes(context.Background(), "admin-1", approver.ID, []string{"RISK_LEAD"})
 	require.ErrorAs(t, err, &sod)
+
+	// Service users managed by API clients cannot be modified via UserService.
+	svcUser := domain.User{ID: "svc-1", Username: "svc_client_aabbcc", PasswordHash: "!api-client-no-password-login", Active: true, Roles: []domain.Role{domain.RoleAPIConsumer}}
+	repo.users[svcUser.ID] = svcUser
+	newPw := "attempted-takeover-123"
+	_, err = svc.Update(context.Background(), "admin-1", svcUser.ID, UpdateUserInput{Password: &newPw})
+	require.ErrorIs(t, err, ErrServiceUserManagedByAPIClient)
+	_, err = svc.ReplaceRoles(context.Background(), "admin-1", svcUser.ID, []string{"ADMIN"})
+	require.ErrorIs(t, err, ErrServiceUserManagedByAPIClient)
+	_, err = svc.ReplaceApprovalScopes(context.Background(), "admin-1", svcUser.ID, []string{})
+	require.ErrorIs(t, err, ErrServiceUserManagedByAPIClient)
+}
+
+func TestConcurrentAdminsCannotDeactivateEachOther(t *testing.T) {
+	adminA := domain.User{ID: "admin-a", Username: "admin_a", PasswordHash: "h:pw", Active: true, Roles: []domain.Role{domain.RoleAdmin}, TokenVersion: 1}
+	adminB := domain.User{ID: "admin-b", Username: "admin_b", PasswordHash: "h:pw", Active: true, Roles: []domain.Role{domain.RoleAdmin}, TokenVersion: 1}
+	repo := newMemSessionRepo(adminA, adminB)
+	svc := NewUserService(repo, &fakeHasher{}, repo, repo)
+
+	inactive := false
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, errs[0] = svc.Update(context.Background(), adminA.ID, adminB.ID, UpdateUserInput{Active: &inactive})
+	}()
+	go func() {
+		defer wg.Done()
+		_, errs[1] = svc.Update(context.Background(), adminB.ID, adminA.ID, UpdateUserInput{Active: &inactive})
+	}()
+	wg.Wait()
+
+	succeeded, lastAdminErrs := 0, 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			succeeded++
+		case errors.Is(err, ErrLastAdmin):
+			lastAdminErrs++
+		default:
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	assert.Equal(t, 1, succeeded, "exactly one admin deactivation should succeed")
+	assert.Equal(t, 1, lastAdminErrs, "the concurrent peer must see ErrLastAdmin")
+	remaining, err := repo.CountActiveAdmins(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, 1, remaining)
 }

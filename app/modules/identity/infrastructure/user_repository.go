@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/lathief/RiskForge/app/modules/identity/application"
@@ -92,6 +93,25 @@ func (r *UserRepository) FindByIDForUpdate(ctx context.Context, id string) (doma
 		return domain.User{}, application.ErrUserNotFound
 	}
 	return r.FindByID(ctx, id)
+}
+
+func (r *UserRepository) IsAPIClientUser(ctx context.Context, userID string) (bool, error) {
+	if !uuidPattern.MatchString(userID) {
+		return false, nil
+	}
+	var exists []bool
+	if err := r.db.Querier(ctx).Select(&exists,
+		`SELECT EXISTS (SELECT 1 FROM identity.api_clients WHERE user_id = $1::uuid)`, userID); err != nil {
+		return false, err
+	}
+	return len(exists) > 0 && exists[0], nil
+}
+
+// LockAdmins serializes admin deactivation and demotion across transactions so two
+// concurrent admins cannot observe count=2 and both remove ADMIN privileges.
+func (r *UserRepository) LockAdmins(ctx context.Context) error {
+	var ok []int
+	return r.db.Querier(ctx).Select(&ok, `SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtext('identity.admins'))) _`)
 }
 
 // FindForToken loads the user and checks token revocation in a single SQL statement (REL-08).
@@ -249,11 +269,12 @@ func (r *UserRepository) List(ctx context.Context, f application.UserListFilter)
 		roleArg = string(*f.Role)
 	}
 	if f.Search != "" {
-		searchArg = "%" + f.Search + "%"
+		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(f.Search)
+		searchArg = "%" + escaped + "%"
 	}
 	const where = ` WHERE ($1::boolean IS NULL OR u.active = $1::boolean)
 	   AND ($2::text IS NULL OR EXISTS (SELECT 1 FROM identity.user_roles ur WHERE ur.user_id = u.id AND ur.role_code = $2::text))
-	   AND ($3::text IS NULL OR u.username ILIKE $3::text)`
+	   AND ($3::text IS NULL OR u.username ILIKE $3::text ESCAPE '\')`
 
 	q := r.db.Querier(ctx)
 	var totals []int64

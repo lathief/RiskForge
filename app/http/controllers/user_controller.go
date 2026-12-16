@@ -16,11 +16,12 @@ import (
 )
 
 const (
-	codeUserNotFound         = "USER_NOT_FOUND"
-	codeUsernameTaken        = "USERNAME_TAKEN"
-	codeRoleSoDConflict      = "ROLE_SOD_CONFLICT"
-	codeUserSelfModification = "USER_SELF_MODIFICATION"
-	codeLastAdminProtected   = "LAST_ADMIN_PROTECTED"
+	codeUserNotFound           = "USER_NOT_FOUND"
+	codeUsernameTaken          = "USERNAME_TAKEN"
+	codeRoleSoDConflict        = "ROLE_SOD_CONFLICT"
+	codeUserSelfModification   = "USER_SELF_MODIFICATION"
+	codeLastAdminProtected     = "LAST_ADMIN_PROTECTED"
+	codeUserManagedByAPIClient = "USER_MANAGED_BY_API_CLIENT"
 )
 
 // UserController serves ADMIN user, role, and approval-scope management (FEAT-01).
@@ -258,6 +259,8 @@ func (c *UserController) serviceError(ctx http.Context, op string, err error) ht
 		return responses.Conflict(ctx, codeUserSelfModification, err.Error())
 	case errors.Is(err, application.ErrLastAdmin):
 		return responses.Conflict(ctx, codeLastAdminProtected, err.Error())
+	case errors.Is(err, application.ErrServiceUserManagedByAPIClient):
+		return responses.Conflict(ctx, codeUserManagedByAPIClient, err.Error())
 	case errors.Is(err, application.ErrBusy):
 		return responses.ServiceBusy(ctx, "1")
 	default:

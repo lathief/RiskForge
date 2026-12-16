@@ -291,3 +291,69 @@ func (s *UserManagementTestSuite) TestConcurrentFailedLoginsEnforceAtomicLockout
 	// Even with the right password, the account is locked immediately after the burst.
 	s.loginRaw("phase3_lockout_race", "strong-password-123").AssertUnauthorized()
 }
+
+func (s *UserManagementTestSuite) TestConcurrentAdminDeactivationPreservesAtLeastOneAdmin() {
+	// Temporarily deactivate demo_admin? No, create two fresh admins and test when only 2 admins exist,
+	// or test two admins concurrently attempting to deactivate each other with demo_admin inactive during the race.
+	respA, err := s.req(s.adminToken).Post("/api/v1/users", strings.NewReader(
+		`{"username":"phase3_admin_a","password":"strong-password-123","roles":["ADMIN"]}`))
+	s.Require().NoError(err)
+	respA.AssertCreated()
+	bodyA, _ := respA.Json()
+	idA := bodyA["id"].(string)
+
+	respB, err := s.req(s.adminToken).Post("/api/v1/users", strings.NewReader(
+		`{"username":"phase3_admin_b","password":"strong-password-123","roles":["ADMIN"]}`))
+	s.Require().NoError(err)
+	respB.AssertCreated()
+	bodyB, _ := respB.Json()
+	idB := bodyB["id"].(string)
+
+	tokA := s.loginToken("phase3_admin_a", "strong-password-123")
+	tokB := s.loginToken("phase3_admin_b", "strong-password-123")
+
+	// Deactivate demo_admin so exactly 2 active admins remain (admin_a and admin_b).
+	var demoAdminIDs []string
+	s.Require().NoError(facades.DB().Select(&demoAdminIDs, `SELECT id::text FROM identity.users WHERE username = 'demo_admin'`))
+	s.T().Cleanup(func() {
+		_ = facades.DB().Statement(`UPDATE identity.users SET active = TRUE WHERE username = 'demo_admin'`)
+	})
+	deactDemo, err := s.req(tokA).Patch("/api/v1/users/"+demoAdminIDs[0], strings.NewReader(`{"active":false}`))
+	s.Require().NoError(err)
+	deactDemo.AssertOk()
+
+	// Admin A and Admin B concurrently try to deactivate each other.
+	statuses := make([]int, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		r, rErr := s.req(tokA).Patch("/api/v1/users/"+idB, strings.NewReader(`{"active":false}`))
+		s.Require().NoError(rErr)
+		statuses[0] = r.GetStatusCode()
+	}()
+	go func() {
+		defer wg.Done()
+		r, rErr := s.req(tokB).Patch("/api/v1/users/"+idA, strings.NewReader(`{"active":false}`))
+		s.Require().NoError(rErr)
+		statuses[1] = r.GetStatusCode()
+	}()
+	wg.Wait()
+
+	okCount, conflictCount := 0, 0
+	for _, st := range statuses {
+		switch st {
+		case http.StatusOK:
+			okCount++
+		case http.StatusConflict:
+			conflictCount++
+		}
+	}
+	s.Equal(1, okCount, "exactly one deactivation must succeed")
+	s.Equal(1, conflictCount, "the concurrent peer must be blocked with 409 LAST_ADMIN_PROTECTED")
+
+	var activeAdmins []int
+	s.Require().NoError(facades.DB().Select(&activeAdmins,
+		`SELECT COUNT(*)::int FROM identity.users u JOIN identity.user_roles r ON r.user_id = u.id WHERE u.active = TRUE AND r.role_code = 'ADMIN'`))
+	s.Equal(1, activeAdmins[0])
+}

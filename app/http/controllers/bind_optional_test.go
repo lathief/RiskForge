@@ -126,6 +126,15 @@ func TestSecuritySensitiveEndpointsFailClosedOnMalformedOptionalJSON(t *testing.
 		assert.Equal(t, http.StatusNoContent, ctx.bodyResp.status)
 	})
 
+	t.Run("Logout rejects API client callers with 403", func(t *testing.T) {
+		ctrl := NewAuthController(identityapp.NewAuthService(nil, nil))
+		apiPrincipal := identitydomain.Principal{UserID: "svc-1", Username: "svc_client_abc", APIClientID: "client-1"}
+		ctx := newBodyStubContext(nil, `{}`, apiPrincipal)
+		ctrl.Logout(ctx)
+		assert.Equal(t, http.StatusForbidden, ctx.bodyResp.status)
+		assertErrorCode(t, ctx.bodyResp.body, "FORBIDDEN")
+	})
+
 	t.Run("Backtest rejects malformed JSON with 422", func(t *testing.T) {
 		ctrl := NewSimulationController(simapp.NewService(nil))
 		ctx := newBodyStubContext(map[string]string{"version_id": "v-1"}, `{"sample_limit":50`, principal)

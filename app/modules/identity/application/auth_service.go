@@ -34,6 +34,9 @@ var (
 	ErrSelfModification = errors.New("cannot deactivate or remove ADMIN role from your own account")
 	// ErrLastAdmin is returned when a change would leave zero active ADMIN accounts.
 	ErrLastAdmin = errors.New("cannot deactivate or demote the last active ADMIN account")
+	// ErrServiceUserManagedByAPIClient is returned when a caller tries to mutate a service
+	// account provisioned for an API client through the human user management endpoints.
+	ErrServiceUserManagedByAPIClient = errors.New("service user is managed by an API client and cannot be modified directly")
 )
 
 // AuditEvent is one identity domain event written to audit.events.
