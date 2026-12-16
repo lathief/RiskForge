@@ -3,6 +3,7 @@ package feature
 import (
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/goravel/framework/contracts/http"
@@ -257,4 +258,36 @@ func (s *UserManagementTestSuite) TestPerAccountLockoutAndAdminUnlock() {
 	var lockedEvents []int
 	s.Require().NoError(facades.DB().Select(&lockedEvents, `SELECT COUNT(*) FROM audit.events WHERE action = 'AUTH_ACCOUNT_LOCKED' AND aggregate_id = $1`, userID))
 	s.GreaterOrEqual(lockedEvents[0], 1)
+}
+
+func (s *UserManagementTestSuite) TestConcurrentFailedLoginsEnforceAtomicLockoutThreshold() {
+	resp, err := s.req(s.adminToken).Post("/api/v1/users", strings.NewReader(
+		`{"username":"phase3_lockout_race","password":"strong-password-123","roles":["RISK_ANALYST"]}`))
+	s.Require().NoError(err)
+	resp.AssertCreated()
+	created, err := resp.Json()
+	s.Require().NoError(err)
+	userID := created["id"].(string)
+
+	const workers = 20
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.loginRaw("phase3_lockout_race", "wrong-password-123").AssertUnauthorized()
+		}()
+	}
+	wg.Wait()
+
+	showResp, err := s.req(s.adminToken).Get("/api/v1/users/" + userID)
+	s.Require().NoError(err)
+	showResp.AssertOk()
+	showBody, err := showResp.Json()
+	s.Require().NoError(err)
+	s.Equal(float64(5), showBody["failed_login_attempts"], "concurrent burst must not lose updates or exceed lockout threshold")
+	s.NotNil(showBody["locked_until"])
+
+	// Even with the right password, the account is locked immediately after the burst.
+	s.loginRaw("phase3_lockout_race", "strong-password-123").AssertUnauthorized()
 }

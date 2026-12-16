@@ -108,14 +108,47 @@ func (r *UserRepository) FindForToken(ctx context.Context, userID, tokenID strin
 	return u, rows[0].TokenRevoked, nil
 }
 
-func (r *UserRepository) RecordLoginFailure(ctx context.Context, userID string, attempts int, lockedUntil *time.Time) error {
-	return r.db.Querier(ctx).Statement(
+type loginFailureRow struct {
+	FailedLoginAttempts int        `db:"failed_login_attempts"`
+	LockedUntil         *time.Time `db:"locked_until"`
+}
+
+func (r *UserRepository) RecordLoginFailure(ctx context.Context, userID string, threshold int, now time.Time, baseDur, maxDur time.Duration) (int, *time.Time, error) {
+	baseSec := baseDur.Seconds()
+	if baseSec <= 0 {
+		baseSec = 30
+	}
+	maxSec := maxDur.Seconds()
+	if maxSec < baseSec {
+		maxSec = baseSec
+	}
+	var rows []loginFailureRow
+	err := r.db.Querier(ctx).Select(&rows,
 		`UPDATE identity.users
-		    SET failed_login_attempts = $2,
-		        locked_until = $3,
+		    SET failed_login_attempts = CASE
+		          WHEN locked_until IS NOT NULL AND locked_until > $3::timestamptz THEN failed_login_attempts
+		          ELSE failed_login_attempts + 1
+		        END,
+		        locked_until = CASE
+		          WHEN locked_until IS NOT NULL AND locked_until > $3::timestamptz THEN locked_until
+		          WHEN $2 > 0 AND failed_login_attempts + 1 >= $2 THEN
+		            GREATEST(
+		              COALESCE(locked_until, '-infinity'::timestamptz),
+		              $3::timestamptz + make_interval(secs => LEAST($5::double precision, $4::double precision * power(2::double precision, LEAST((failed_login_attempts + 1) - $2, 20))))
+		            )
+		          ELSE locked_until
+		        END,
 		        updated_at = now()
-		  WHERE id = $1::uuid`,
-		userID, attempts, lockedUntil)
+		  WHERE id = $1::uuid
+		  RETURNING failed_login_attempts, locked_until`,
+		userID, threshold, now.UTC(), baseSec, maxSec)
+	if err != nil {
+		return 0, nil, err
+	}
+	if len(rows) == 0 {
+		return 0, nil, application.ErrUserNotFound
+	}
+	return rows[0].FailedLoginAttempts, rows[0].LockedUntil, nil
 }
 
 func (r *UserRepository) ResetLoginFailures(ctx context.Context, userID string) error {

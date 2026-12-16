@@ -118,6 +118,7 @@ func Api() {
 	authService := identityapp.NewAuthService(userRepo, hasher).
 		WithSessions(userRepo, identityDB).
 		WithAudit(identityAudit).
+		WithErrorLogger(logging.Default().Error).
 		WithLockout(identityapp.LockoutConfig{
 			Threshold:    facades.Config().GetInt("auth.lockout.threshold", 5),
 			BaseDuration: time.Duration(facades.Config().GetInt("auth.lockout.base_seconds", 30)) * time.Second,

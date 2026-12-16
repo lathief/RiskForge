@@ -2,7 +2,9 @@ package application
 
 import (
 	"context"
+	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,10 +21,12 @@ func (noopTx) WithinTransaction(ctx context.Context, fn func(context.Context) er
 }
 
 type memSessionRepo struct {
+	mu            sync.Mutex
 	users         map[string]domain.User
 	revokedAccess map[string]bool
 	refreshTokens map[string]RefreshTokenRecord // hash -> record
 	events        []AuditEvent
+	failRecordErr error
 }
 
 func newMemSessionRepo(users ...domain.User) *memSessionRepo {
@@ -41,6 +45,8 @@ func newMemSessionRepo(users ...domain.User) *memSessionRepo {
 }
 
 func (m *memSessionRepo) FindByUsername(_ context.Context, username string) (domain.User, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	for _, u := range m.users {
 		if strings.EqualFold(u.Username, username) {
 			return u, nil
@@ -50,6 +56,8 @@ func (m *memSessionRepo) FindByUsername(_ context.Context, username string) (dom
 }
 
 func (m *memSessionRepo) FindByID(_ context.Context, id string) (domain.User, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	u, ok := m.users[id]
 	if !ok {
 		return domain.User{}, ErrUserNotFound
@@ -62,6 +70,8 @@ func (m *memSessionRepo) FindByIDForUpdate(ctx context.Context, id string) (doma
 }
 
 func (m *memSessionRepo) FindForToken(_ context.Context, userID, tokenID string) (domain.User, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	u, ok := m.users[userID]
 	if !ok {
 		return domain.User{}, false, ErrUserNotFound
@@ -69,15 +79,45 @@ func (m *memSessionRepo) FindForToken(_ context.Context, userID, tokenID string)
 	return u, m.revokedAccess[tokenID], nil
 }
 
-func (m *memSessionRepo) RecordLoginFailure(_ context.Context, userID string, attempts int, lockedUntil *time.Time) error {
-	u := m.users[userID]
-	u.FailedLoginAttempts = attempts
-	u.LockedUntil = lockedUntil
+func (m *memSessionRepo) RecordLoginFailure(_ context.Context, userID string, threshold int, now time.Time, baseDur, maxDur time.Duration) (int, *time.Time, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.failRecordErr != nil {
+		return 0, nil, m.failRecordErr
+	}
+	u, ok := m.users[userID]
+	if !ok {
+		return 0, nil, ErrUserNotFound
+	}
+	if u.LockedUntil != nil && u.LockedUntil.After(now) {
+		return u.FailedLoginAttempts, u.LockedUntil, nil
+	}
+	u.FailedLoginAttempts++
+	if threshold > 0 && u.FailedLoginAttempts >= threshold {
+		dur := baseDur
+		exp := u.FailedLoginAttempts - threshold
+		for i := 0; i < exp && dur < maxDur; i++ {
+			if dur > maxDur/2 {
+				dur = maxDur
+				break
+			}
+			dur *= 2
+		}
+		if dur > maxDur {
+			dur = maxDur
+		}
+		cand := now.Add(dur)
+		if u.LockedUntil == nil || cand.After(*u.LockedUntil) {
+			u.LockedUntil = &cand
+		}
+	}
 	m.users[userID] = u
-	return nil
+	return u.FailedLoginAttempts, u.LockedUntil, nil
 }
 
 func (m *memSessionRepo) ResetLoginFailures(_ context.Context, userID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	u := m.users[userID]
 	u.FailedLoginAttempts = 0
 	u.LockedUntil = nil
@@ -206,6 +246,8 @@ func (m *memSessionRepo) CountActiveAdmins(_ context.Context) (int, error) {
 }
 
 func (m *memSessionRepo) Record(_ context.Context, e AuditEvent) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.events = append(m.events, e)
 	return nil
 }
@@ -242,6 +284,46 @@ func TestAuthLockoutBackoffAndReset(t *testing.T) {
 	assert.Equal(t, "u-1", p.UserID)
 	assert.Zero(t, repo.users["u-1"].FailedLoginAttempts)
 	assert.Nil(t, repo.users["u-1"].LockedUntil)
+}
+
+func TestAuthConcurrentFailedLoginsRespectThresholdAndLogPersistenceErrors(t *testing.T) {
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	repo := newMemSessionRepo(analyst)
+	svc := NewAuthService(repo, &fakeHasher{}).
+		WithSessions(repo, noopTx{}).
+		WithAudit(repo).
+		WithLockout(LockoutConfig{Threshold: 5, BaseDuration: 30 * time.Second, MaxDuration: 15 * time.Minute}).
+		WithClock(func() time.Time { return now })
+
+	const workers = 20
+	var wg sync.WaitGroup
+	errs := make([]error, workers)
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, errs[idx] = svc.Authenticate(context.Background(), "analyst", "wrong")
+		}(i)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		assert.ErrorIs(t, err, ErrInvalidCredentials)
+	}
+	assert.Equal(t, 5, repo.users["u-1"].FailedLoginAttempts)
+	require.NotNil(t, repo.users["u-1"].LockedUntil)
+	assert.Equal(t, now.Add(30*time.Second), *repo.users["u-1"].LockedUntil)
+
+	// RecordLoginFailure errors must be logged instead of silently discarded.
+	var loggedErr error
+	repoErr := newMemSessionRepo(analyst)
+	repoErr.failRecordErr = errors.New("db write timeout")
+	svcErr := NewAuthService(repoErr, &fakeHasher{}).
+		WithSessions(repoErr, noopTx{}).
+		WithErrorLogger(func(_ context.Context, _ string, err error) { loggedErr = err }).
+		WithClock(func() time.Time { return now })
+	_, err := svcErr.Authenticate(context.Background(), "analyst", "wrong")
+	assert.ErrorIs(t, err, ErrInvalidCredentials)
+	assert.EqualError(t, loggedErr, "db write timeout")
 }
 
 func TestRefreshRotationAndReuseDetection(t *testing.T) {
