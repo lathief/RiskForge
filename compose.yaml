@@ -22,6 +22,11 @@ services:
       APP_PORT: "3000"
       APP_KEY: ${APP_KEY:?Run ./scripts/init-dev-env.sh first}
       JWT_SECRET: ${JWT_SECRET:?Run ./scripts/init-dev-env.sh first}
+      JWT_TTL: ${JWT_TTL:-60}
+      JWT_REFRESH_TTL: ${JWT_REFRESH_TTL:-20160}
+      AUTH_LOCKOUT_THRESHOLD: ${AUTH_LOCKOUT_THRESHOLD:-5}
+      AUTH_LOCKOUT_BASE_SECONDS: ${AUTH_LOCKOUT_BASE_SECONDS:-30}
+      AUTH_LOCKOUT_MAX_SECONDS: ${AUTH_LOCKOUT_MAX_SECONDS:-900}
       DEMO_USER_PASSWORD: ${DEMO_USER_PASSWORD:-}
       # Passed through so scripts/benchmark.sh and scripts/stress.sh can set them, and so an operator
       # can set the proxy, DB, log, and load-shedding values (LOG_HTTP_BODIES and DOCS_ENABLED
