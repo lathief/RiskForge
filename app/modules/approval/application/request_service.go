@@ -88,6 +88,8 @@ const (
 	EventActionRecorded = "APPROVAL_ACTION_RECORDED"
 	// EventRequestClosed: the request ended, approved or rejected.
 	EventRequestClosed = "APPROVAL_REQUEST_CLOSED"
+	// EventRequestSuperseded: a pending request was closed because a newer version was published.
+	EventRequestSuperseded = "APPROVAL_REQUEST_SUPERSEDED"
 	// AggregateApprovalRequest is the aggregate type of the events above.
 	AggregateApprovalRequest = "APPROVAL_REQUEST"
 )
@@ -100,6 +102,7 @@ type NewRequest struct {
 	ProductCode         string
 	PolicyScope         string
 	WorkflowVersionID   string
+	CreatedBy           string
 	SubmittedBy         string
 }
 
@@ -131,6 +134,9 @@ type RequestRepository interface {
 	InsertAction(ctx context.Context, requestID string, a domain.Action) error
 	// UpdateState stores the status and active step after an action.
 	UpdateState(ctx context.Context, requestID string, status domain.RequestStatus, currentStep int) error
+	// SupersedeOlderPending closes older PENDING requests for the same (product, scope)
+	// when a newer policy version is published and returns their IDs.
+	SupersedeOlderPending(ctx context.Context, productCode, policyScope string, publishedVersionNumber int, excludeRequestID string) ([]string, error)
 }
 
 // RequestService runs the approval state machine (RF-019).
@@ -172,10 +178,14 @@ func (s *RequestService) Submit(ctx context.Context, actorID, versionID string) 
 		if err != nil {
 			return err
 		}
+		createdBy := frozen.CreatedBy
+		if createdBy == "" {
+			createdBy = frozen.SubmittedBy
+		}
 		id, err := s.requests.InsertRequest(ctx, NewRequest{
 			PolicyVersionID: frozen.VersionID, PolicyVersionNumber: frozen.Number, PolicyChecksum: frozen.Checksum,
 			ProductCode: frozen.ProductCode, PolicyScope: frozen.PolicyScope,
-			WorkflowVersionID: workflow.ID, SubmittedBy: frozen.SubmittedBy,
+			WorkflowVersionID: workflow.ID, CreatedBy: createdBy, SubmittedBy: frozen.SubmittedBy,
 		})
 		if err != nil {
 			return err
@@ -259,6 +269,22 @@ func (s *RequestService) Act(ctx context.Context, actor domain.Actor, requestID 
 				},
 			}); err != nil {
 				return err
+			}
+			supersededIDs, err := s.requests.SupersedeOlderPending(ctx, r.ProductCode, r.PolicyScope, r.PolicyVersionNumber, r.ID)
+			if err != nil {
+				return err
+			}
+			for _, sid := range supersededIDs {
+				if err := s.audit.Record(ctx, AuditEvent{
+					Action: EventRequestSuperseded, AggregateType: AggregateApprovalRequest, AggregateID: sid, ActorID: actor.ID,
+					Data: map[string]any{
+						"superseded_by_request_id":        r.ID,
+						"superseded_by_policy_version_id": pub.ActiveVersionID,
+						"superseded_by_version_number":    r.PolicyVersionNumber,
+					},
+				}); err != nil {
+					return err
+				}
 			}
 		}
 		if t.Status != r.Status || t.CurrentStep != r.CurrentStep {

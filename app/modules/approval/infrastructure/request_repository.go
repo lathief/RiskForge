@@ -12,7 +12,7 @@ import (
 const requestColumns = `r.id::text AS id, r.policy_version_id::text AS policy_version_id, r.policy_version_number,
 	r.policy_checksum, r.product_code, r.policy_scope, r.workflow_version_id::text AS workflow_version_id,
 	w.version_number AS workflow_version_number, r.status, COALESCE(r.current_step, 0) AS current_step,
-	r.submitted_by::text AS submitted_by, r.submitted_at, r.closed_at`
+	r.created_by::text AS created_by, r.submitted_by::text AS submitted_by, r.submitted_at, r.closed_at`
 
 const requestFrom = ` FROM approval.requests r JOIN approval.workflow_versions w ON w.id = r.workflow_version_id`
 
@@ -27,6 +27,7 @@ type requestRow struct {
 	WorkflowVersionNumber int        `db:"workflow_version_number"`
 	Status                string     `db:"status"`
 	CurrentStep           int        `db:"current_step"`
+	CreatedBy             string     `db:"created_by"`
 	SubmittedBy           string     `db:"submitted_by"`
 	SubmittedAt           time.Time  `db:"submitted_at"`
 	ClosedAt              *time.Time `db:"closed_at"`
@@ -61,11 +62,11 @@ func (r *RequestRepository) InsertRequest(ctx context.Context, n application.New
 	var ids []string
 	if err := r.db.Querier(ctx).Select(&ids,
 		`INSERT INTO approval.requests
-		        (policy_version_id, policy_version_number, policy_checksum, product_code, policy_scope, workflow_version_id, submitted_by)
-		 VALUES ($1::uuid, $2, $3, $4, $5, $6::uuid, $7::uuid)
+		        (policy_version_id, policy_version_number, policy_checksum, product_code, policy_scope, workflow_version_id, created_by, submitted_by)
+		 VALUES ($1::uuid, $2, $3, $4, $5, $6::uuid, $7::uuid, $8::uuid)
 		 ON CONFLICT (policy_version_id) DO NOTHING
 		 RETURNING id::text`,
-		n.PolicyVersionID, n.PolicyVersionNumber, n.PolicyChecksum, n.ProductCode, n.PolicyScope, n.WorkflowVersionID, n.SubmittedBy); err != nil {
+		n.PolicyVersionID, n.PolicyVersionNumber, n.PolicyChecksum, n.ProductCode, n.PolicyScope, n.WorkflowVersionID, n.CreatedBy, n.SubmittedBy); err != nil {
 		return "", err
 	}
 	if len(ids) == 0 {
@@ -148,6 +149,32 @@ func (r *RequestRepository) UpdateState(ctx context.Context, requestID string, s
 		  WHERE id = $1::uuid`, requestID, string(status), step)
 }
 
+// SupersedeOlderPending transitions idle older PENDING requests for the same product and scope
+// to SUPERSEDED. SKIP LOCKED avoids AB-BA deadlocks with a concurrent approval on an older
+// request (which will observe ErrVersionSuperseded on the package lock instead).
+func (r *RequestRepository) SupersedeOlderPending(ctx context.Context, productCode, policyScope string, publishedVersionNumber int, excludeRequestID string) ([]string, error) {
+	var ids []string
+	err := r.db.Querier(ctx).Select(&ids,
+		`UPDATE approval.requests
+		    SET status = 'SUPERSEDED',
+		        current_step = NULL,
+		        closed_at = now()
+		  WHERE id IN (
+		        SELECT id
+		          FROM approval.requests
+		         WHERE status = 'PENDING'
+		           AND product_code = $1
+		           AND policy_scope = $2
+		           AND policy_version_number < $3
+		           AND id <> $4::uuid
+		         ORDER BY id
+		           FOR UPDATE SKIP LOCKED
+		  )
+		  RETURNING id::text`,
+		productCode, policyScope, publishedVersionNumber, excludeRequestID)
+	return ids, err
+}
+
 // assemble attaches the pinned steps and the actions to request rows in two batched queries.
 func (r *RequestRepository) assemble(ctx context.Context, rows []requestRow) ([]domain.Request, error) {
 	if len(rows) == 0 {
@@ -188,7 +215,7 @@ func (r *RequestRepository) assemble(ctx context.Context, rows []requestRow) ([]
 			PolicyChecksum: row.PolicyChecksum, ProductCode: row.ProductCode, PolicyScope: row.PolicyScope,
 			WorkflowVersionID: row.WorkflowVersionID, WorkflowVersionNumber: row.WorkflowVersionNumber,
 			Steps: steps[row.WorkflowVersionID], Status: domain.RequestStatus(row.Status), CurrentStep: row.CurrentStep,
-			SubmittedBy: row.SubmittedBy, SubmittedAt: row.SubmittedAt, ClosedAt: row.ClosedAt, Actions: byRequest[row.ID],
+			CreatedBy: row.CreatedBy, SubmittedBy: row.SubmittedBy, SubmittedAt: row.SubmittedAt, ClosedAt: row.ClosedAt, Actions: byRequest[row.ID],
 		})
 	}
 	return out, nil

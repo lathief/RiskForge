@@ -12,15 +12,16 @@ import (
 type RequestStatus string
 
 const (
-	RequestPending  RequestStatus = "PENDING"
-	RequestApproved RequestStatus = "APPROVED"
-	RequestRejected RequestStatus = "REJECTED"
+	RequestPending    RequestStatus = "PENDING"
+	RequestApproved   RequestStatus = "APPROVED"
+	RequestRejected   RequestStatus = "REJECTED"
+	RequestSuperseded RequestStatus = "SUPERSEDED"
 )
 
 // ParseRequestStatus validates a status code.
 func ParseRequestStatus(s string) (RequestStatus, bool) {
 	switch RequestStatus(s) {
-	case RequestPending, RequestApproved, RequestRejected:
+	case RequestPending, RequestApproved, RequestRejected, RequestSuperseded:
 		return RequestStatus(s), true
 	}
 	return "", false
@@ -75,6 +76,7 @@ type Request struct {
 	Status                RequestStatus
 	// CurrentStep is the order of the active step; 0 once the request is closed.
 	CurrentStep int
+	CreatedBy   string
 	SubmittedBy string
 	SubmittedAt time.Time
 	ClosedAt    *time.Time
@@ -206,7 +208,7 @@ func Decide(r Request, actor Actor, in ValidAction) (Transition, error) {
 	if in.Step != 0 && in.Step != step.Order {
 		return Transition{}, ErrStepNotActive
 	}
-	if actor.ID == "" || actor.ID == r.SubmittedBy {
+	if actor.ID == "" || actor.ID == r.SubmittedBy || (r.CreatedBy != "" && actor.ID == r.CreatedBy) {
 		return Transition{}, ErrSelfApproval
 	}
 	for _, a := range r.Actions {
@@ -267,6 +269,12 @@ func (r Request) StepStates() []StepState {
 			out[i] = StepRejected
 		case r.Status == RequestRejected:
 			out[i] = StepSkipped
+		case r.Status == RequestSuperseded:
+			if r.ApprovalsAt(s.Order) >= s.MinApprovers {
+				out[i] = StepApproved
+			} else {
+				out[i] = StepSkipped
+			}
 		case s.Order < r.CurrentStep:
 			out[i] = StepApproved
 		case s.Order == r.CurrentStep:

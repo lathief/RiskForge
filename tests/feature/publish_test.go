@@ -116,25 +116,18 @@ func (s *PolicyTestSuite) TestAnOlderApprovedVersionCannotReplaceANewerActiveOne
 	s.act("demo_approver_2", newerReq, `{"action":"APPROVE"}`).AssertOk()
 	s.Equal([]string{newer}, s.bound())
 
-	s.act("demo_approver_1", olderReq, `{"action":"APPROVE"}`).AssertOk()
-	resp := s.act("demo_approver_2", olderReq, `{"action":"APPROVE"}`)
+	// Publishing the newer version automatically transitioned the older pending request to SUPERSEDED.
+	r := s.json(s.send("demo_auditor", "GET", approvalRequestsPath+"/"+olderReq, "").AssertOk())
+	s.Equal("SUPERSEDED", r["status"])
+	s.Nil(r["current_step"])
+	s.NotNil(r["closed_at"])
+
+	resp := s.act("demo_approver_1", olderReq, `{"action":"APPROVE"}`)
 	resp.AssertStatus(http.StatusConflict)
 	code, _ := s.errorOf(resp)
-	s.Equal("POLICY_VERSION_SUPERSEDED", code)
-
-	// Nothing of the refused approval was kept: the request is still open at step 2, the version
-	// is pending, and the newer version stays active.
-	r := s.json(s.send("demo_auditor", "GET", approvalRequestsPath+"/"+olderReq, "").AssertOk())
-	s.Equal("PENDING", r["status"])
-	s.Equal(float64(2), r["current_step"])
-	s.Len(r["actions"], 1)
-	s.Equal("PENDING_APPROVAL", s.status(older))
+	s.Equal("APPROVAL_REQUEST_CLOSED", code)
 	s.Equal([]string{newer}, s.bound())
 	s.Equal(1, s.publishedEvents())
-
-	// The approver closes it by rejecting.
-	s.act("demo_approver_2", olderReq, `{"action":"REJECT","comment":"superseded by a newer version"}`).AssertOk()
-	s.Equal("REJECTED", s.status(older))
 }
 
 // Rollback is a new version copied from the good one, through approval again (SYSTEM_DESIGN.md 6.3).

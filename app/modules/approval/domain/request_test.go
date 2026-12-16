@@ -95,10 +95,14 @@ func TestARejectionClosesTheRequestAtItsStep(t *testing.T) {
 
 func TestTheMakerCanNeverActOnTheirOwnSubmission(t *testing.T) {
 	r := twoTier(false)
+	r.CreatedBy = "creator"
 	maker := Actor{ID: "maker", Roles: []string{"RISK_APPROVER", "RISK_ANALYST"}, Scopes: []string{"RISK_LEAD", "HEAD_OF_RISK"}}
-	for _, a := range []ValidAction{approve(), {Type: ActionReject, Comment: "x"}} {
-		_, err := Decide(r, maker, a)
-		assert.ErrorIs(t, err, ErrSelfApproval, "even with every role and scope")
+	creator := Actor{ID: "creator", Roles: []string{"RISK_APPROVER", "RISK_ANALYST"}, Scopes: []string{"RISK_LEAD", "HEAD_OF_RISK"}}
+	for _, actor := range []Actor{maker, creator} {
+		for _, a := range []ValidAction{approve(), {Type: ActionReject, Comment: "x"}} {
+			_, err := Decide(r, actor, a)
+			assert.ErrorIs(t, err, ErrSelfApproval, "neither draft creator nor submitter can act, even with every role and scope")
+		}
 	}
 	_, err := Decide(r, Actor{}, approve())
 	assert.ErrorIs(t, err, ErrSelfApproval, "an actor without identity is refused")
@@ -144,12 +148,20 @@ func TestValidateAction(t *testing.T) {
 }
 
 func TestParseRequestStatus(t *testing.T) {
-	for _, s := range []string{"PENDING", "APPROVED", "REJECTED"} {
+	for _, s := range []string{"PENDING", "APPROVED", "REJECTED", "SUPERSEDED"} {
 		_, ok := ParseRequestStatus(s)
 		assert.True(t, ok)
 	}
 	_, ok := ParseRequestStatus("pending")
 	assert.False(t, ok)
+
+	// A superseded request keeps already-approved steps APPROVED and marks remaining NOT_REACHED.
+	r := twoTier(false)
+	r = apply(r, mustDecide(t, r, lead, approve()))
+	r.Status, r.CurrentStep = RequestSuperseded, 0
+	assert.Equal(t, []StepState{StepApproved, StepSkipped}, r.StepStates())
+	_, err := Decide(r, head, approve())
+	assert.ErrorIs(t, err, ErrRequestClosed)
 }
 
 func mustDecide(t *testing.T, r Request, a Actor, in ValidAction) Transition {
