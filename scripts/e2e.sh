@@ -380,24 +380,7 @@ check "revoke API client returns 200" 200 "$(call POST "/api-clients/$CID/revoke
 r_code=$(curl -s -o "$TMP/body" -w '%{http_code}' "$B/decisions" -H "X-API-Key: $KEY2")
 check "revoked API key returns 401" 401 "$r_code $(cat "$TMP/body")" 'UNAUTHENTICATED'
 
-# 3. Refresh token rotation and reuse detection (on a dedicated temporary user so demo tokens stay valid).
-r=$(call POST /users "$AD" '{"username":"e2e_refresh_user","password":"StrongPassword!123","roles":["RISK_ANALYST"]}')
-check "create temp user for refresh rotation test" 201 "$r" '"username":"e2e_refresh_user"'
-r=$(call POST /auth/login "" '{"username":"e2e_refresh_user","password":"StrongPassword!123"}')
-check "temp user login issues refresh_token" 200 "$r" '"refresh_token"'
-RT1=$(field refresh_token "$r")
-
-r=$(call POST /auth/refresh "" "{\"refresh_token\":\"$RT1\"}")
-check "refresh rotates token pair" 200 "$r" '"refresh_token"'
-RT2=$(field refresh_token "$r")
-AT2=$(field access_token "$r")
-check "rotated access token works" 200 "$(call GET /auth/me "$AT2")" '"username":"e2e_refresh_user"'
-
-check "reusing rotated refresh token triggers 401 reuse detection" 401 "$(call POST /auth/refresh "" "{\"refresh_token\":\"$RT1\"}")" 'UNAUTHENTICATED'
-check "reuse detection revokes rotated refresh token too" 401 "$(call POST /auth/refresh "" "{\"refresh_token\":\"$RT2\"}")" 'UNAUTHENTICATED'
-check "reuse detection revokes active access token too" 401 "$(call GET /auth/me "$AT2")" 'UNAUTHENTICATED'
-
-# 4. Historical portfolio backtesting (k-anonymity floor >= 20, confusion matrix, audit event).
+# 3. Historical portfolio backtesting (k-anonymity floor >= 20, confusion matrix, audit event).
 for i in $(seq 1 20); do
   r=$(call POST /decisions/evaluate "$LA" "$DECISION" "Idempotency-Key: $run-p3-bt-$i")
   [ "${r%% *}" = 200 ] || { echo "FAIL [$section] seed backtest decision $i failed: $r"; exit 1; }
@@ -413,6 +396,28 @@ check "backtest refuses mismatched product_code" 422 "$(call POST "/policy-versi
 r=$(call POST "/policy-versions/$BT_V/backtest" "$AN" '{"sample_limit":100}')
 check "backtest returns confusion matrix and approval_rate_delta" 200 "$r" '"status":"BACKTESTED"'
 check "backtest emits POLICY_BACKTEST_EXECUTED audit event" 200 "$(call GET "/audit/events?action=POLICY_BACKTEST_EXECUTED&aggregate_id=$BT_V" "$AU")" 'POLICY_BACKTEST_EXECUTED'
+
+# 4. Refresh token rotation and reuse detection (on a dedicated temporary user so demo tokens stay valid).
+# M1 already spent 9 of the 10-burst login/refresh IP bucket (30/min = 0.5 tok/s); wait 8s so the
+# 4 calls below (login + refresh + reuse + revoked refresh) never collide with the login rate limiter.
+sleep 8
+r=$(call POST /users "$AD" '{"username":"e2e_refresh_user","password":"StrongPassword!123","roles":["RISK_ANALYST"]}')
+check "create temp user for refresh rotation test" 201 "$r" '"username":"e2e_refresh_user"'
+r=$(call POST /auth/login "" '{"username":"e2e_refresh_user","password":"StrongPassword!123"}')
+check "temp user login issues refresh_token" 200 "$r" '"refresh_token"'
+RT1=$(field refresh_token "$r")
+
+r=$(call POST /auth/refresh "" "{\"refresh_token\":\"$RT1\"}")
+check "refresh rotates token pair" 200 "$r" '"refresh_token"'
+RT2=$(field refresh_token "$r")
+AT2=$(field access_token "$r")
+check "rotated access token works" 200 "$(call GET /auth/me "$AT2")" '"username":"e2e_refresh_user"'
+
+check "reusing rotated refresh token triggers 401 reuse detection" 401 "$(call POST /auth/refresh "" "{\"refresh_token\":\"$RT1\"}")" 'UNAUTHENTICATED'
+check "reuse detection revokes rotated refresh token too" 401 "$(call POST /auth/refresh "" "{\"refresh_token\":\"$RT2\"}")" 'UNAUTHENTICATED'
+check "reuse detection revokes active access token too" 401 "$(call GET /auth/me "$AT2")" 'UNAUTHENTICATED'
+# Give the IP login/refresh bucket headroom before smoke-postman.sh logs in.
+sleep 4
 fi
 
 echo

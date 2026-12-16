@@ -329,10 +329,13 @@ func (s *UserManagementTestSuite) TestConcurrentAdminDeactivationPreservesAtLeas
 	tokA := s.loginToken("phase3_admin_a", "strong-password-123")
 
 	// Deactivate demo_admin so exactly 2 active admins remain (admin_a and admin_b).
+	// Deactivating bumps demo_admin's token_version and tokens_valid_after, so restore the
+	// account and refresh s.adminToken in Cleanup for subsequent tests in this suite.
 	var demoAdminIDs []string
 	s.Require().NoError(facades.DB().Select(&demoAdminIDs, `SELECT id::text FROM identity.users WHERE username = 'demo_admin'`))
 	s.T().Cleanup(func() {
-		_ = facades.DB().Statement(`UPDATE identity.users SET active = TRUE WHERE username = 'demo_admin'`)
+		_ = facades.DB().Statement(`UPDATE identity.users SET active = TRUE, tokens_valid_after = NULL WHERE username = 'demo_admin'`)
+		s.adminToken = s.loginToken("demo_admin", demoPassword)
 	})
 	deactDemo, err := s.req(tokA).Patch("/api/v1/users/"+demoAdminIDs[0], strings.NewReader(`{"active":false}`))
 	s.Require().NoError(err)
