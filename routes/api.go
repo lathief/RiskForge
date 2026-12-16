@@ -71,7 +71,7 @@ func Api() {
 	)
 	middleware.InFlight.SetLimit(facades.Config().GetInt("http.max_in_flight", middleware.DefaultMaxInFlight))
 	loginLimit := middleware.NewRateLimit(Limiters.Login, middleware.ByIP)
-	decisionLimit := middleware.NewRateLimit(Limiters.Decision, middleware.ByUser)
+	decisionLimit := middleware.NewRateLimit(Limiters.Decision, middleware.ByUser).SkipAPIClients()
 	analysisLimit := middleware.NewRateLimit(Limiters.Analysis, middleware.ByUser)
 
 	// DX-001: Swagger UI and the raw contract, local/testing only (enforced at startup).

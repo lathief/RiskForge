@@ -144,6 +144,30 @@ func TestSecuritySensitiveEndpointsFailClosedOnMalformedOptionalJSON(t *testing.
 	})
 }
 
+func TestCustomLimitsMapReusesSingleEntryPerClientID(t *testing.T) {
+	ctrl := NewDecisionController(nil)
+	p := identitydomain.Principal{APIClientID: "client-1", RateLimitPerMin: 60, RateLimitBurst: 2}
+
+	_, limited := ctrl.checkClientProductRateLimit(p, "KTA_DEMO")
+	assert.False(t, limited)
+	_, limited = ctrl.checkClientProductRateLimit(p, "KTA_DEMO")
+	assert.False(t, limited)
+	_, limited = ctrl.checkClientProductRateLimit(p, "KTA_DEMO")
+	assert.True(t, limited, "burst of 2 exhausted")
+
+	// Updating rate limit settings must reconfigure the same map entry rather than leaking a new key.
+	p.RateLimitPerMin = 120
+	p.RateLimitBurst = 5
+	_, _ = ctrl.checkClientProductRateLimit(p, "KTA_DEMO")
+
+	entries := 0
+	ctrl.customLimits.Range(func(_, _ any) bool {
+		entries++
+		return true
+	})
+	assert.Equal(t, 1, entries, "customLimits must hold strictly one entry per clientID")
+}
+
 func assertErrorCode(t *testing.T, raw []byte, want string) {
 	t.Helper()
 	var got struct {
