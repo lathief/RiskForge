@@ -33,3 +33,7 @@ RF-014 evaluates without storing anything. Section 10.1 requires "Persist Run + 
 - A request that waits for a duplicate holds one connection until the owner finishes. The bound is the 3 second timeout. Behavior below that timeout is not tested.
 - Audit events (`audit.events`) remain RF-022. The `decision` tables already record who (user), when, the version, and the result.
 - RF-016 can keep `ResolvedPolicy` in a cache without changing storage.
+
+## Amendment (Phase 2 & Phase 4E — Archive & Retention)
+- **Phase 2 (`20261211000001_add_performance_indexes_and_partition_helpers`)** added the monthly range-partitioned append-only archive table `decision.runs_archive` (and `audit.events_archive`) together with `audit.ensure_monthly_partition(regclass, date)`.
+- **Phase 4E (`app/console/commands/archive.go`)** added `./artisan riskforge:archive --before=YYYY-MM-DD [--dry-run]`, executed under the table-owner (`riskforge_migrator`) role. Within one transaction it provisions monthly partitions, copies rows strictly older than the UTC cutoff into `audit.events_archive` and `decision.runs_archive`, temporarily disables the append-only triggers to purge the archived hot-table rows in FK-safe order (`decision.rule_traces` → `decision.runs` → orphaned `decision.requests`, plus `audit.events`), and re-enables all triggers before commit. Because `ALTER TABLE` requires table ownership, the least-privilege runtime role (`riskforge_app`) cannot invoke or bypass the append-only triggers.

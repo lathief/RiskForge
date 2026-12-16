@@ -150,7 +150,7 @@ Logging to files on a bind mount from the Windows disk cuts the throughput of th
 ## What these numbers do not say
 
 - They are one run each. Run-to-run variation on this laptop is visible (the same engine benchmark gave 34 and 47 µs in two runs). Before using a difference smaller than about 20% as evidence, repeat the run.
-- No result for login (bcrypt cost 12 dominates it and is a deliberate cost, ADR 0003), for the approval and publish operations, or for a database with millions of decisions; there is no retention or partitioning yet (`docs/BACKLOG.md` SEC-01 and SEC-06).
+- No result for login (bcrypt cost 12 dominates it and is a deliberate cost, ADR 0003), for the approval and publish operations, or for a database with millions of decisions. The historical baseline predated the monthly partitioned archive tables (`audit.events_archive`, `decision.runs_archive`) and `./artisan riskforge:archive` rollover added in Phase 2 and Phase 4E (`docs/BACKLOG.md` SEC-01 and SEC-06).
 - No several-instance run, no network between the load generator and the API other than the Docker bridge, and no TLS.
 - Percentiles at 32 workers include queueing and say little about a real client population.
 - The defaults of `RATE_LIMIT_*` were set before this measurement and are not derived from it. The evaluate default (1200 per minute, 20 per second sustained per caller) is about a third of the 60 to 63 evaluations per second the whole stack handled here, so one caller at its limit would use a third of this machine. Keep it as a protection against a runaway client and revisit it with real traffic and the target environment.
@@ -168,3 +168,24 @@ Without modifying the historical baseline tables above, Phase 2 removed the prim
 - **CPU, locks & metrics:** `ruleengine.CompileRules` parses each rule AST once instead of twice; `middleware.Gate` (`InFlight`) uses lock-free `atomic.Int64` CAS; `/metrics` reads heap bytes via `runtime/metrics.Read` (zero STW pause) and exports `sql.DBStats` (`riskforge_db_pool_*`); `ratelimit.Limiter` uses 64 FNV-1a shards with O(1) sampled eviction (`128` entries per sweep).
 - **REL-07**: the dev log files cost a lot at high request rates and grew without bound (see above). Size-based rotation for the four structured logs was added in OPS-02 (`LOG_MAX_FILE_MB`, `LOG_MAX_FILES`).
 - No other regression was found; the numbers are the baseline against which RF-025 and later work are compared.
+
+## Phase 4 engine benchmark refresh (16 December 2026, Go 1.26.11)
+
+Measured locally on the host (`windows/amd64`, 12th Gen Intel Core i7-1255U, Go 1.26.11) after Phase 2–4 optimizations (single-pass AST parse, 64-shard rate limiter with sampled eviction, non-STW `runtime/metrics` heap gauge, `sql.DBStats` pool gauges):
+
+`go test -run XXX -bench . -benchmem -benchtime=1s ./database/seeders ./app/platform/metrics ./app/platform/ratelimit ./app/modules/decision/application`
+
+| Benchmark | ns/op | B/op | allocs/op | Notes |
+|---|---:|---:|---:|---|
+| `BenchmarkEvaluate/approve-12` | 268,700 | 18,217 | 505 | Host Windows run (laptop power-managed) |
+| `BenchmarkEvaluate/refer-12` | 131,300 | — | — | — |
+| `BenchmarkEvaluate/hard_reject-12` | 55,100 | — | — | Short-circuits before scorecard/matrix |
+| `BenchmarkEvaluateParallel-12` | 42,600 | — | — | 12-thread shared compiled policy |
+| `BenchmarkResolveAndEvaluate/cached-12` | 70,700 | — | — | ~9× faster than compiling every time (`639.8 µs`) |
+| `BenchmarkObserveHTTP-12` | 496.1 | 67 | 4 | — |
+| `BenchmarkWriteText-12` | 62,600 | — | — | Down from `134.1 µs` after removing STW `ReadMemStats` |
+| `BenchmarkAllowOneClient-12` | 288.4 | 0 | 0 | Zero allocations |
+| `BenchmarkAllowManyClients-12` | 197.5 | 0 | 0 | Down from `308.6 ns/op` after 64-shard split |
+| `BenchmarkRequestHash-12` | 3,619 | 848 | 17 | Canonical SHA-256 request hash |
+
+End-to-end HTTP + PostgreSQL benchmarks (`./scripts/benchmark.sh`) were not re-run in Phase 4 because the local Docker daemon was offline; re-run `./scripts/benchmark.sh` in a Docker environment to refresh the HTTP + PostgreSQL table above.

@@ -61,7 +61,7 @@ All modules in the diagram exist; an arrow between modules means a Go import (`r
 | `audit` | Append-only domain event log (`audit.events`, `audit.events_archive`, `audit.ensure_monthly_partition`): who, when, action, entity, identifiers only | Event log covers authentication (`AUTH_*`), `ACCESS_DENIED`, user & API client admin (`USER_*`, `API_CLIENT_*`), catalog/dictionary/policy-draft mutations, approval workflows, approval history, and publication (`SEC-17`, ADR 0032); `GET /audit/events` and `GET /audit/decisions` support keyset `?cursor=` pagination (ADR 0031) | `app/modules/audit` |
 | `platform` | Transaction manager, query logging, structured logs, metrics registry (`GET /metrics` with non-STW `runtime/metrics` and `sql.DBStats`), 64-shard token bucket rate limiter, shutdown drain (`lifecycle`, `DBShutdownRunner`, `main healthcheck`) | Implemented (RF-023, OPS-03, ADR 0031) | `app/platform` |
 
-Each PostgreSQL schema belongs to one module (`identity`, `catalog`, `dictionary`, `policy`, `approval`, `decision`, `audit`), and only that module writes to it. Cross-module calls go through application interfaces, with one exception: some read-only queries join another module's table for display or filtering (`catalog.products` in the policy and approval repositories, the policy tables in the decision history, `identity.users` in the audit search, `decision.runs` in the simulation backtest sample source, and the approval triggers that read `policy.policy_versions`).
+Each PostgreSQL schema belongs to one module (`identity`, `catalog`, `dictionary`, `policy`, `approval`, `decision`, `audit`), and only that module writes to it. Cross-module calls go through application interfaces, with one explicitly documented exception ([ADR 0033](adr/0033-cross-schema-read-join-boundary.md)): read-only queries may join another module's table for display or filtering (`catalog.products` in the policy and approval repositories, the policy tables in the decision history, `identity.users` in the audit search, `decision.runs` in the simulation backtest sample source, and the approval triggers that read `policy.policy_versions`).
 
 ## Layers and dependency direction
 
@@ -82,7 +82,7 @@ Rules that keep the boundaries honest:
 - `domain/` and `application/` import no Goravel, Fiber, HTTP, or SQL packages, so their unit tests run without booting the framework. Each review checks the imports.
 - Controllers only translate HTTP into a use-case call and back. They pass `ctx.Context()`, never the Fiber-backed `http.Context`, because the driver returns that object to a pool when the handler ends.
 - Repositories get their query handle from `database.Manager.Querier(ctx)`, which returns the transaction carried by `ctx` when there is one. A repository can therefore never write outside the current business transaction by accident.
-- `routes/api.go` is the only place that constructs concrete adapters and wires them into services for the HTTP API; the seeders in `database/seeders/` build their own repositories.
+- `routes/api.go` and `routes/modules.go` form the single composition root that constructs concrete adapters and wires them into services for the HTTP API; the seeders in `database/seeders/` and operational CLI commands in `app/console/commands/` build their own repositories.
 
 ## Request lifecycle
 
@@ -153,7 +153,7 @@ Failures short-circuit with the standard error envelope and the same `request_id
 | Authentication | HS256 JWT (`jti` + `ver`, single/all-session revocation, opaque refresh token rotation with reuse detection, per-account lockout) and scoped `X-API-Key` API clients with dual-key zero-downtime rotation | ADR 0002, ADR 0032 |
 | Authorization | Permission matrix per role with Segregation of Duties (user/role/approval-scope API), per-product API client isolation, and `ACCESS_DENIED` audit recording | ADR 0002, ADR 0032, `permission.go` |
 | Password hashing | bcrypt cost 12 behind a semaphore | ADR 0003 |
-| Correlation | `X-Request-ID` echoed or generated, carried into every log type | `middleware/request_id.go` |
+| Correlation | `X-Request-ID` echoed or generated and W3C `traceparent` (`trace_id`/`span_id`) propagated into every log type | `middleware/request_id.go` |
 | Structured logs | `activity.log`, `error.log`, `lifetime.log`, `query.log` per module, redacted | ADR 0004, `SYSTEM_DESIGN.md` 15.4 |
 | Configuration | Environment variables; startup refuses weak or unsafe values | `app/support/config_validator.go` |
 | API contract | OpenAPI 3.1, Swagger UI (local only), generated Postman collection, parity test | ADR 0005 |
