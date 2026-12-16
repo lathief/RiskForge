@@ -42,7 +42,7 @@ func (m *Authenticate) Handle(ctx http.Context) {
 			return
 		}
 
-		principal, err := m.service.PrincipalForToken(ctx.Context(), vt.UserID, vt.TokenID, vt.TokenVersion)
+		principal, err := m.service.PrincipalForToken(ctx.Context(), vt.UserID, vt.TokenID, vt.TokenVersion, vt.IssuedAt)
 		switch {
 		case errors.Is(err, application.ErrUnauthenticated):
 			_ = responses.Unauthenticated(ctx).Abort()

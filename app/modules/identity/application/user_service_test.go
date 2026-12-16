@@ -389,24 +389,34 @@ func TestRefreshRotationAndReuseDetection(t *testing.T) {
 	require.ErrorIs(t, err, ErrUnauthenticated)
 
 	// Access tokens with old version 1 are immediately rejected
-	_, err = svc.PrincipalForToken(context.Background(), "u-1", "jti-1", 1)
+	_, err = svc.PrincipalForToken(context.Background(), "u-1", "jti-1", 1, now)
 	require.ErrorIs(t, err, ErrUnauthenticated)
+
+	// Access tokens issued before tokens_valid_after are rejected even if token_version matches
+	curVer := repo.users["u-1"].TokenVersion
+	_, err = svc.PrincipalForToken(context.Background(), "u-1", "jti-stale", curVer, now.Add(-time.Minute))
+	require.ErrorIs(t, err, ErrUnauthenticated)
+
+	// Access tokens issued at or after tokens_valid_after with current token_version succeed
+	_, err = svc.PrincipalForToken(context.Background(), "u-1", "jti-fresh", curVer, now)
+	require.NoError(t, err)
 }
 
 func TestLogoutSingleAndAllSessions(t *testing.T) {
+	now := time.Now().UTC()
 	repo := newMemSessionRepo(analyst)
 	svc := NewAuthService(repo, &fakeHasher{}).WithSessions(repo, noopTx{}).WithAudit(repo)
 
-	require.NoError(t, svc.Logout(context.Background(), "u-1", "jti-a", time.Now().Add(time.Hour), "", false))
-	_, err := svc.PrincipalForToken(context.Background(), "u-1", "jti-a", 1)
+	require.NoError(t, svc.Logout(context.Background(), "u-1", "jti-a", now.Add(time.Hour), "", false))
+	_, err := svc.PrincipalForToken(context.Background(), "u-1", "jti-a", 1, now)
 	require.ErrorIs(t, err, ErrUnauthenticated)
 	// Another session stays active
-	_, err = svc.PrincipalForToken(context.Background(), "u-1", "jti-b", 1)
+	_, err = svc.PrincipalForToken(context.Background(), "u-1", "jti-b", 1, now)
 	require.NoError(t, err)
 
 	// Logout all sessions kills jti-b too
-	require.NoError(t, svc.Logout(context.Background(), "u-1", "jti-b", time.Now().Add(time.Hour), "", true))
-	_, err = svc.PrincipalForToken(context.Background(), "u-1", "jti-b", 1)
+	require.NoError(t, svc.Logout(context.Background(), "u-1", "jti-b", now.Add(time.Hour), "", true))
+	_, err = svc.PrincipalForToken(context.Background(), "u-1", "jti-b", 1, now)
 	require.ErrorIs(t, err, ErrUnauthenticated)
 }
 

@@ -12,10 +12,16 @@ func validValues() map[string]string {
 	for _, k := range requiredConfigKeys {
 		values[k] = "x"
 	}
+	values["app.env"] = "production"
+	values["app.debug"] = "false"
 	values["app.key"] = strings.Repeat("k", appKeyLength)
 	values["jwt.secret"] = strings.Repeat("s", minJWTSecretLength)
 	values["hashing.bcrypt.rounds"] = "12"
 	values["jwt.ttl"] = "60"
+	values["jwt.refresh_ttl"] = "20160"
+	values["auth.lockout.threshold"] = "5"
+	values["auth.lockout.base_seconds"] = "30"
+	values["auth.lockout.max_seconds"] = "900"
 	values["hashing.limits.max_concurrent"] = "0"
 	values["hashing.limits.queue_timeout_ms"] = "1000"
 	values["ratelimit.enabled"] = "true"
@@ -112,13 +118,51 @@ func TestDocsEnabledGate(t *testing.T) {
 func TestValidateConfigRateLimitSwitch(t *testing.T) {
 	for _, v := range []string{"true", "false", "1", "0", " TRUE "} {
 		values := validValues()
+		values["app.env"] = "local"
 		values["ratelimit.enabled"] = v
 		assert.NoError(t, ValidateConfig(func(k string) string { return values[k] }), "%q", v)
+	}
+	for _, v := range []string{"false", "0"} {
+		values := validValues()
+		values["app.env"] = "production"
+		values["ratelimit.enabled"] = v
+		assert.ErrorContains(t, ValidateConfig(func(k string) string { return values[k] }), "RATE_LIMIT_ENABLED", "%q", v)
 	}
 	for _, v := range []string{"", "yes", "off"} {
 		values := validValues()
 		values["ratelimit.enabled"] = v
 		assert.ErrorContains(t, ValidateConfig(func(k string) string { return values[k] }), "ratelimit.enabled", "%q", v)
+	}
+}
+
+func TestValidateConfigProductionGuardrails(t *testing.T) {
+	// APP_DEBUG=true refused outside local/testing.
+	values := validValues()
+	values["app.env"] = "production"
+	values["app.debug"] = "true"
+	assert.ErrorContains(t, ValidateConfig(func(k string) string { return values[k] }), "APP_DEBUG")
+	values["app.env"] = "local"
+	assert.NoError(t, ValidateConfig(func(k string) string { return values[k] }))
+
+	// AUTH_LOCKOUT_THRESHOLD=0 refused outside local/testing.
+	values = validValues()
+	values["app.env"] = "production"
+	values["auth.lockout.threshold"] = "0"
+	assert.ErrorContains(t, ValidateConfig(func(k string) string { return values[k] }), "AUTH_LOCKOUT_THRESHOLD")
+	values["app.env"] = "testing"
+	assert.NoError(t, ValidateConfig(func(k string) string { return values[k] }))
+
+	// Lockout max_seconds < base_seconds refused everywhere.
+	values = validValues()
+	values["auth.lockout.base_seconds"] = "120"
+	values["auth.lockout.max_seconds"] = "60"
+	assert.ErrorContains(t, ValidateConfig(func(k string) string { return values[k] }), "AUTH_LOCKOUT_MAX_SECONDS")
+
+	// JWT_REFRESH_TTL bounds enforced.
+	for _, bad := range []string{"0", "59", "43201", "-1", ""} {
+		values = validValues()
+		values["jwt.refresh_ttl"] = bad
+		assert.ErrorContains(t, ValidateConfig(func(k string) string { return values[k] }), "jwt.refresh_ttl", bad)
 	}
 }
 

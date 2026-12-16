@@ -28,6 +28,12 @@ var boundedSettings = []intRange{
 	{"hashing.bcrypt.rounds", 10, 14, "bcrypt cost"},
 	// The Goravel JWT guard turns 0 into a 100-year token and accepts negative values.
 	{"jwt.ttl", 1, 1440, "access token lifetime in minutes"},
+	// Refresh tokens are bounded between 1 hour and 30 days so 0 never yields an infinite session.
+	{"jwt.refresh_ttl", 60, 43200, "refresh token lifetime in minutes"},
+	// Per-account login lockout (SEC-18). 0 disables lockout in local/testing only.
+	{"auth.lockout.threshold", 0, 100, "consecutive failed logins before account lockout"},
+	{"auth.lockout.base_seconds", 1, 3600, "initial account lockout duration in seconds"},
+	{"auth.lockout.max_seconds", 1, 86400, "maximum account lockout duration in seconds"},
 	// 0 means "number of CPUs".
 	{"hashing.limits.max_concurrent", 0, 64, "concurrent password hashes"},
 	// Must leave time for the hash itself inside the 3s request timeout.
@@ -193,8 +199,19 @@ func ValidateConfig(get func(key string) string) error {
 	if DocsRequested(get("docs.enabled")) && !DocsAllowedIn(get("app.env")) {
 		return fmt.Errorf("invalid configuration, docs.enabled (DOCS_ENABLED) may only be true when APP_ENV is local or testing")
 	}
-	if _, err := strconv.ParseBool(strings.TrimSpace(get("ratelimit.enabled"))); err != nil {
+	if rawDebug := strings.TrimSpace(get("app.debug")); rawDebug != "" {
+		debug, err := strconv.ParseBool(rawDebug)
+		if err != nil {
+			return fmt.Errorf("invalid configuration, app.debug (APP_DEBUG) must be true or false")
+		}
+		if debug && !LocalOrTesting(get("app.env")) {
+			return fmt.Errorf("invalid configuration, app.debug (APP_DEBUG) must be false outside local and testing")
+		}
+	}
+	if rlEnabled, err := strconv.ParseBool(strings.TrimSpace(get("ratelimit.enabled"))); err != nil {
 		return fmt.Errorf("invalid configuration, ratelimit.enabled (RATE_LIMIT_ENABLED) must be true or false")
+	} else if !rlEnabled && !LocalOrTesting(get("app.env")) {
+		return fmt.Errorf("invalid configuration, ratelimit.enabled (RATE_LIMIT_ENABLED) must be true outside local and testing")
 	}
 	if err := validateProxy(get("http.proxy_header_env"), get("http.trusted_proxy_env")); err != nil {
 		return err
@@ -216,6 +233,15 @@ func ValidateConfig(get func(key string) string) error {
 			return fmt.Errorf("invalid configuration, %s (%s) must be an integer between %d and %d",
 				s.key, s.reason, s.min, s.max)
 		}
+	}
+	lockoutThreshold, _ := strconv.Atoi(strings.TrimSpace(get("auth.lockout.threshold")))
+	if lockoutThreshold == 0 && !LocalOrTesting(get("app.env")) {
+		return fmt.Errorf("invalid configuration, auth.lockout.threshold (AUTH_LOCKOUT_THRESHOLD) must be at least 1 outside local and testing")
+	}
+	lockoutBase, _ := strconv.Atoi(strings.TrimSpace(get("auth.lockout.base_seconds")))
+	lockoutMax, _ := strconv.Atoi(strings.TrimSpace(get("auth.lockout.max_seconds")))
+	if lockoutMax < lockoutBase {
+		return fmt.Errorf("invalid configuration, auth.lockout.max_seconds (AUTH_LOCKOUT_MAX_SECONDS) must not be less than auth.lockout.base_seconds (AUTH_LOCKOUT_BASE_SECONDS)")
 	}
 	// The pool silently lowers the idle count to the open count; refuse the contradiction
 	// instead, so the configured numbers are the ones in effect.

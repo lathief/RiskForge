@@ -323,8 +323,8 @@ func (s *AuthService) PrincipalByID(ctx context.Context, userID string) (domain.
 }
 
 // PrincipalForToken resolves the caller in a single query, verifying active status,
-// token_version, and per-token revocation (identity.revoked_tokens).
-func (s *AuthService) PrincipalForToken(ctx context.Context, userID, tokenID string, tokenVersion int64) (domain.Principal, error) {
+// token_version, tokens_valid_after, and per-token revocation (identity.revoked_tokens).
+func (s *AuthService) PrincipalForToken(ctx context.Context, userID, tokenID string, tokenVersion int64, issuedAt time.Time) (domain.Principal, error) {
 	if s.sessions == nil {
 		return s.PrincipalByID(ctx, userID)
 	}
@@ -343,6 +343,12 @@ func (s *AuthService) PrincipalForToken(ctx context.Context, userID, tokenID str
 	}
 	if tokenVersion == 0 && user.TokenVersion > 1 {
 		return domain.Principal{}, ErrUnauthenticated
+	}
+	if user.TokensValidAfter != nil {
+		cutoff := user.TokensValidAfter.UTC().Truncate(time.Second)
+		if issuedAt.IsZero() || issuedAt.UTC().Before(cutoff) {
+			return domain.Principal{}, ErrUnauthenticated
+		}
 	}
 	return user.Principal(), nil
 }
