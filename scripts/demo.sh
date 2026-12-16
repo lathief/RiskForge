@@ -44,12 +44,7 @@ if [ -n "$PROJECT" ]; then
   API="http://127.0.0.1:$PORT"
   export RISKFORGE_HOST_PORT="$PORT"
   echo "starting $PROJECT on $API (the first start compiles the app and takes a few minutes)"
-  compose up -d >/dev/null
-  for _ in $(seq 1 120); do
-    curl -fsS "$API/health/ready" >/dev/null 2>&1 && break
-    sleep 5
-  done
-  curl -fsS "$API/health/ready" >/dev/null || { echo "the stack did not become ready"; compose logs --tail 40 api; exit 1; }
+  compose up -d --wait >/dev/null || { echo "the stack did not become ready"; compose logs --tail 40 api; exit 1; }
   compose exec -T api ./artisan migrate >/dev/null
   compose exec -T api ./artisan db:seed >/dev/null
 fi
@@ -194,5 +189,34 @@ story "12. Metrics for the operator" "Counters carry no application data. Only a
 call GET /metrics "$AD"; expect 200 metrics; show GET /metrics
 grep -E '^riskforge_(decision_requests_total|policy_publish_total)' <<<"$BODY" | sed 's/^/    /'
 call GET /metrics "$AU"; show GET "/metrics   (as the auditor)"; expect 403 "metrics for the auditor"; echo "    HTTP 403"
+
+story "13. Scoped API client & per-product isolation" "An admin issues an X-API-Key restricted to KTA_DEMO; requests for any other product are refused with 403."
+call POST /api-clients "$AD" '{"name":"demo-kta-originator","product_codes":["KTA_DEMO"],"rate_limit_per_min":600,"rate_limit_burst":50}'
+expect 201 "create api client"; show POST /api-clients; pick id key_prefix
+DEMO_CID=$(field id); DEMO_KEY=$(field api_key)
+STATUS=$(curl -s -o "$TMP/body" -w '%{http_code}' -X POST "$B/decisions/evaluate" \
+  -H 'Content-Type: application/json' -H "X-API-Key: $DEMO_KEY" -H "Idempotency-Key: $run-scoped-ok" \
+  -d "@$FIX/approve-example.json")
+BODY=$(cat "$TMP/body"); show POST "/decisions/evaluate   (X-API-Key on KTA_DEMO)"; expect 200 "scoped ok"; pick final_decision
+STATUS=$(curl -s -o "$TMP/body" -w '%{http_code}' -X POST "$B/decisions/evaluate" \
+  -H 'Content-Type: application/json' -H "X-API-Key: $DEMO_KEY" -H "Idempotency-Key: $run-scoped-deny" \
+  -d '{"application_id":"DEMO-CROSS-1","product_code":"OTHER_PROD","applicant":{"age_years":35,"monthly_income":"12000000.00","existing_installment":"2500000.00","employment_tenure_months":36,"slik_max_kol":1,"is_blacklisted":false}}')
+BODY=$(cat "$TMP/body"); show POST "/decisions/evaluate   (X-API-Key on OTHER_PROD)"; expect 403 "cross-product denied"; pick code
+call POST "/api-clients/$DEMO_CID/revoke" "$AD" '{}'; expect 200 "revoke demo client"
+
+story "14. Deterministic SCORE_FACTOR_* adverse action reason codes" "A low-score matrix REFER returns score factors ranked by point shortfall."
+call POST /decisions/evaluate "$LA" '{"application_id":"DEMO-SCORE-FACTOR-1","product_code":"KTA_DEMO","applicant":{"age_years":50,"monthly_income":"10000000.00","existing_installment":"4800000.00","employment_tenure_months":6,"slik_max_kol":1,"is_blacklisted":false}}' "Idempotency-Key: $run-score-factors"
+expect 200 "score factors"; show POST "/decisions/evaluate   (low-score REFER)"; pick final_decision risk_grade total_score
+grep -q 'SCORE_FACTOR_DSR_BAND' <<<"$BODY" || fail "missing SCORE_FACTOR_DSR_BAND"
+echo "    $(grep -oE '"reason_codes":\[[^]]*\]' <<<"$BODY" | head -1 | sed 's/"reason_codes":/reason_codes: /')"
+
+story "15. Historical portfolio backtesting" "Replay historical decisions read-only against a candidate draft with a k-anonymity floor of 20 runs and an audit event."
+for i in $(seq 1 16); do
+  call POST /decisions/evaluate "$LA" "@$FIX/approve-example.json" "Idempotency-Key: $run-bt-seed-$i"
+  expect 200 "seed backtest run $i"
+done
+call POST "/policy-versions/$V1/backtest" "$AN" '{"sample_limit":100}'
+expect 200 "backtest"; show POST "/policy-versions/{version}/backtest"
+pick status sample_count evaluated_count changed_count approval_rate_delta
 
 echo; echo "The demo finished: every step returned what the story expects."
