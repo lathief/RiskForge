@@ -35,7 +35,7 @@ func (f *fakeRequests) InsertRequest(_ context.Context, n NewRequest) (string, e
 	f.rows[id] = &domain.Request{
 		ID: id, PolicyVersionID: n.PolicyVersionID, PolicyVersionNumber: n.PolicyVersionNumber, PolicyChecksum: n.PolicyChecksum,
 		ProductCode: n.ProductCode, PolicyScope: n.PolicyScope, WorkflowVersionID: wf.ID, WorkflowVersionNumber: wf.Number,
-		Steps: wf.Steps, Status: domain.RequestPending, CurrentStep: 1, SubmittedBy: n.SubmittedBy,
+		Steps: wf.Steps, Status: domain.RequestPending, CurrentStep: 1, CreatedBy: n.CreatedBy, SubmittedBy: n.SubmittedBy,
 	}
 	f.order = append(f.order, id)
 	return id, nil
@@ -80,6 +80,20 @@ func (f *fakeRequests) InsertAction(_ context.Context, id string, a domain.Actio
 func (f *fakeRequests) UpdateState(_ context.Context, id string, s domain.RequestStatus, step int) error {
 	f.rows[id].Status, f.rows[id].CurrentStep = s, step
 	return nil
+}
+
+func (f *fakeRequests) SupersedeOlderPending(_ context.Context, productCode, policyScope string, publishedVersionNumber int, excludeRequestID string) ([]string, error) {
+	var out []string
+	for _, id := range f.order {
+		r := f.rows[id]
+		if r.Status == domain.RequestPending && r.ProductCode == productCode && r.PolicyScope == policyScope &&
+			r.PolicyVersionNumber < publishedVersionNumber && r.ID != excludeRequestID {
+			r.Status = domain.RequestSuperseded
+			r.CurrentStep = 0
+			out = append(out, r.ID)
+		}
+	}
+	return out, nil
 }
 
 type fakePolicies struct {
@@ -502,4 +516,36 @@ func TestARefusedActionLeavesNoAuditEvent(t *testing.T) {
 	_, err = f.svc.Act(ctx, headOfRisk, r.ID, domain.ActionInput{Action: "APPROVE"})
 	require.Error(t, err)
 	assert.Equal(t, []string{EventRequestOpened}, f.audit.actions())
+}
+
+func TestPublishAutomaticallySupersedesOlderPendingRequestsAndEnforcesCreatorSeparation(t *testing.T) {
+	f := newRequestFixture(t, true)
+	ctx := context.Background()
+	const newerID = "33333333-3333-4333-8333-333333333333"
+	f.pol.versions[draftID].CreatedBy = "draft-author"
+	f.pol.versions[newerID] = &SubmittedPolicy{
+		VersionID: newerID, ProductCode: "KTA_DEMO", PolicyScope: "DEFAULT", Number: 3, Status: "DRAFT", CreatedBy: "draft-author-2",
+	}
+
+	olderReq, _, err := f.svc.Submit(ctx, "submitter-1", draftID)
+	require.NoError(t, err)
+	newerReq, _, err := f.svc.Submit(ctx, "submitter-2", newerID)
+	require.NoError(t, err)
+
+	// Draft creator cannot approve even when someone else submitted the draft.
+	draftAuthor := domain.Actor{ID: "draft-author", Roles: []string{"RISK_APPROVER"}, Scopes: []string{"RISK_LEAD"}}
+	_, err = f.svc.Act(ctx, draftAuthor, olderReq.ID, domain.ActionInput{Action: "APPROVE"})
+	assert.ErrorIs(t, err, domain.ErrSelfApproval)
+
+	// Publishing newer version (v3) automatically transitions older pending request (v2) to SUPERSEDED.
+	_, err = f.svc.Act(ctx, riskLead, newerReq.ID, domain.ActionInput{Action: "APPROVE"})
+	require.NoError(t, err)
+	_, err = f.svc.Act(ctx, headOfRisk, newerReq.ID, domain.ActionInput{Action: "APPROVE"})
+	require.NoError(t, err)
+
+	olderAfter, err := f.svc.Get(ctx, olderReq.ID)
+	require.NoError(t, err)
+	assert.Equal(t, domain.RequestSuperseded, olderAfter.Status)
+	assert.Zero(t, olderAfter.CurrentStep)
+	assert.NotEmpty(t, f.audit.find(EventRequestSuperseded).Action)
 }

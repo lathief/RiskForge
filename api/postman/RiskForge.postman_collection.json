@@ -1757,6 +1757,74 @@
               "_postman_previewlanguage": "json"
             },
             {
+              "name": "The caller lacks the required permission.",
+              "originalRequest": {
+                "url": {
+                  "path": [
+                    "api",
+                    "v1",
+                    "auth",
+                    "logout"
+                  ],
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "query": [],
+                  "variable": [],
+                  "raw": "{{baseUrl}}/api/v1/auth/logout"
+                },
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "description": {
+                      "content": "Added as a part of security scheme: bearer",
+                      "type": "text/plain"
+                    },
+                    "key": "Authorization",
+                    "value": "Bearer <token>"
+                  }
+                ],
+                "method": "POST",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"all_sessions\": false\n}",
+                  "options": {
+                    "raw": {
+                      "headerFamily": "json",
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "Forbidden",
+              "code": 403,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                },
+                {
+                  "disabled": true,
+                  "description": {
+                    "content": "",
+                    "type": "text/plain"
+                  },
+                  "key": "X-Request-ID",
+                  "value": ""
+                }
+              ],
+              "body": "{\n  \"error\": {\n    \"code\": \"FORBIDDEN\",\n    \"message\": \"you do not have permission to perform this action\"\n  },\n  \"request_id\": \"0f9e8d7c6b5a49382716051f2e3d4c5b\"\n}",
+              "cookie": [],
+              "_postman_previewlanguage": "json"
+            },
+            {
               "name": "The request exceeded the 3 second limit. Produced by the HTTP driver; plain-text body.",
               "originalRequest": {
                 "url": {
@@ -27969,7 +28037,7 @@
     },
     {
       "name": "Simulation",
-      "description": "Policy simulator. Evaluates a draft or any version and stores nothing (RF-017).",
+      "description": "Policy simulator and historical portfolio backtesting. Evaluates a draft or any version against a single applicant (RF-017) or replays historical decision runs read-only with a k-anonymity floor of 20 runs and an audit event (FEAT-02).",
       "item": [
         {
           "name": "Simulate an applicant against a policy version",
@@ -28760,7 +28828,7 @@
           "request": {
             "name": "Backtest a policy version against historical decisions",
             "description": {
-              "content": "Replays up to `sample_limit` (default 500, max 2000) historical `decision.runs` through\na candidate policy version using a bounded worker pool and compiled policy cache without\nmutating production tables (FEAT-02). Returns approval-rate deltas and a 3×3 decision\ntransition confusion matrix (`APPROVE`, `REFER`, `REJECT`).\n",
+              "content": "Replays between 20 and `sample_limit` (default 500, max 2000) historical `decision.runs`\nof the candidate policy version's product through a bounded worker pool and compiled\npolicy cache without mutating production tables (FEAT-02). Enforces a k-anonymity floor\nof 20 evaluated runs, records a `POLICY_BACKTEST_EXECUTED` audit event, and returns\napproval-rate deltas plus a 3×3 decision transition confusion matrix (`APPROVE`, `REFER`,\n`REJECT`).\n",
               "type": "text/plain"
             },
             "url": {
@@ -29530,6 +29598,95 @@
                 }
               ],
               "body": "{\n  \"error\": {\n    \"code\": \"INTERNAL_ERROR\",\n    \"message\": \"an unexpected error occurred\"\n  },\n  \"request_id\": \"5e4d3c2b1a0f9e8d7c6b5a493827160f\"\n}",
+              "cookie": [],
+              "_postman_previewlanguage": "json"
+            },
+            {
+              "name": "The process is saturated: the password hashing capacity (login, user creation, or password\nupdate), or the limit of requests in flight (`HTTP_MAX_IN_FLIGHT`, any route except\n`/health/*`). Retry after the given number of seconds.",
+              "originalRequest": {
+                "url": {
+                  "path": [
+                    "api",
+                    "v1",
+                    "policy-versions",
+                    ":version_id",
+                    "backtest"
+                  ],
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "query": [],
+                  "variable": [
+                    {
+                      "disabled": false,
+                      "description": {
+                        "content": "(Required) ",
+                        "type": "text/plain"
+                      },
+                      "type": "any",
+                      "value": "{{versionId}}",
+                      "key": "version_id"
+                    }
+                  ],
+                  "raw": "{{baseUrl}}/api/v1/policy-versions/:version_id/backtest"
+                },
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  },
+                  {
+                    "key": "Accept",
+                    "value": "application/json"
+                  },
+                  {
+                    "description": {
+                      "content": "Added as a part of security scheme: bearer",
+                      "type": "text/plain"
+                    },
+                    "key": "Authorization",
+                    "value": "Bearer <token>"
+                  }
+                ],
+                "method": "POST",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"sample_limit\": 500\n}",
+                  "options": {
+                    "raw": {
+                      "headerFamily": "json",
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "Service Unavailable",
+              "code": 503,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                },
+                {
+                  "disabled": true,
+                  "description": {
+                    "content": "",
+                    "type": "text/plain"
+                  },
+                  "key": "X-Request-ID",
+                  "value": ""
+                },
+                {
+                  "disabled": true,
+                  "description": {
+                    "content": "",
+                    "type": "text/plain"
+                  },
+                  "key": "Retry-After",
+                  "value": "1"
+                }
+              ],
+              "body": "{\n  \"error\": {\n    \"code\": \"SERVICE_BUSY\",\n    \"message\": \"the service is busy, retry shortly\"\n  },\n  \"request_id\": \"6f5e4d3c2b1a0f9e8d7c6b5a49382716\"\n}",
               "cookie": [],
               "_postman_previewlanguage": "json"
             }
@@ -32387,7 +32544,7 @@
                 {
                   "disabled": true,
                   "description": {
-                    "content": "Only requests in this status. `PENDING` is the approvers' queue. (This can only be one of PENDING,APPROVED,REJECTED)",
+                    "content": "Only requests in this status. `PENDING` is the approvers' queue. (This can only be one of PENDING,APPROVED,REJECTED,SUPERSEDED)",
                     "type": "text/plain"
                   },
                   "key": "status",
@@ -32460,7 +32617,7 @@
                     {
                       "disabled": true,
                       "description": {
-                        "content": "Only requests in this status. `PENDING` is the approvers' queue. (This can only be one of PENDING,APPROVED,REJECTED)",
+                        "content": "Only requests in this status. `PENDING` is the approvers' queue. (This can only be one of PENDING,APPROVED,REJECTED,SUPERSEDED)",
                         "type": "text/plain"
                       },
                       "key": "status",
@@ -32551,7 +32708,7 @@
                     {
                       "disabled": true,
                       "description": {
-                        "content": "Only requests in this status. `PENDING` is the approvers' queue. (This can only be one of PENDING,APPROVED,REJECTED)",
+                        "content": "Only requests in this status. `PENDING` is the approvers' queue. (This can only be one of PENDING,APPROVED,REJECTED,SUPERSEDED)",
                         "type": "text/plain"
                       },
                       "key": "status",
@@ -32642,7 +32799,7 @@
                     {
                       "disabled": true,
                       "description": {
-                        "content": "Only requests in this status. `PENDING` is the approvers' queue. (This can only be one of PENDING,APPROVED,REJECTED)",
+                        "content": "Only requests in this status. `PENDING` is the approvers' queue. (This can only be one of PENDING,APPROVED,REJECTED,SUPERSEDED)",
                         "type": "text/plain"
                       },
                       "key": "status",
@@ -32733,7 +32890,7 @@
                     {
                       "disabled": true,
                       "description": {
-                        "content": "Only requests in this status. `PENDING` is the approvers' queue. (This can only be one of PENDING,APPROVED,REJECTED)",
+                        "content": "Only requests in this status. `PENDING` is the approvers' queue. (This can only be one of PENDING,APPROVED,REJECTED,SUPERSEDED)",
                         "type": "text/plain"
                       },
                       "key": "status",
@@ -32815,7 +32972,7 @@
                     {
                       "disabled": true,
                       "description": {
-                        "content": "Only requests in this status. `PENDING` is the approvers' queue. (This can only be one of PENDING,APPROVED,REJECTED)",
+                        "content": "Only requests in this status. `PENDING` is the approvers' queue. (This can only be one of PENDING,APPROVED,REJECTED,SUPERSEDED)",
                         "type": "text/plain"
                       },
                       "key": "status",
@@ -32906,7 +33063,7 @@
                     {
                       "disabled": true,
                       "description": {
-                        "content": "Only requests in this status. `PENDING` is the approvers' queue. (This can only be one of PENDING,APPROVED,REJECTED)",
+                        "content": "Only requests in this status. `PENDING` is the approvers' queue. (This can only be one of PENDING,APPROVED,REJECTED,SUPERSEDED)",
                         "type": "text/plain"
                       },
                       "key": "status",
@@ -35043,7 +35200,7 @@
     },
     {
       "name": "Audit",
-      "description": "Auditor searches of the append-only audit event log, which holds the approval history, and of the stored decisions (RF-022).",
+      "description": "Auditor searches of the append-only audit event log (auth lifecycle, access denials, user/API-client management, policy authoring, backtest executions, and approval/publication history) and of the stored decisions (RF-022).",
       "item": [
         {
           "name": "Search the audit event log",

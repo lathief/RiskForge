@@ -15,6 +15,7 @@ token() {
 }
 ADMIN=$(token demo_admin)
 ANALYST=$(token demo_analyst)
+AUDITOR=$(token demo_auditor)
 LOANAPP=$(token demo_loan_application)
 ```
 
@@ -30,11 +31,11 @@ LOANAPP=$(token demo_loan_application)
 
 | Status | `error.code` | When |
 |---|---|---|
-| 401 | `UNAUTHENTICATED` | Missing, malformed, tampered, revoked, or expired token / `X-API-Key`, or disabled user. |
-| 401 | `INVALID_CREDENTIALS` | Login failed (same body for unknown user, wrong password, disabled account, or locked-out account) or invalid/revoked refresh token. |
-| 403 | `FORBIDDEN`, `SELF_APPROVAL_FORBIDDEN`, `APPROVER_NOT_ELIGIBLE` | Authenticated but missing the permission or product scope / the submitter acting on their own approval request / an approver without the step's role or scope. |
+| 401 | `UNAUTHENTICATED` | Missing, malformed, tampered, revoked, or expired token / `X-API-Key`, invalid/revoked refresh token, or disabled user. |
+| 401 | `INVALID_CREDENTIALS` | Login failed (same body for unknown user, wrong password, disabled account, or locked-out account). |
+| 403 | `FORBIDDEN`, `SELF_APPROVAL_FORBIDDEN`, `APPROVER_NOT_ELIGIBLE` | Authenticated but missing the permission or product scope (or `X-API-Key` on `/auth/logout`) / the draft creator or submitter acting on their own approval request / an approver without the step's role or scope. |
 | 404 | `USER_NOT_FOUND`, `API_CLIENT_NOT_FOUND`, `PRODUCT_NOT_FOUND`, `VARIABLE_NOT_FOUND`, `POLICY_NOT_FOUND`, `POLICY_VERSION_NOT_FOUND`, `DECISION_NOT_FOUND`, `APPROVAL_WORKFLOW_NOT_FOUND`, `APPROVAL_WORKFLOW_VERSION_NOT_FOUND`, `APPROVAL_REQUEST_NOT_FOUND`, `ROUTE_NOT_FOUND` | Unknown user / API client / product code / dictionary variable / policy / policy version / decision / approval workflow / workflow version / approval request / route. |
-| 409 | `USERNAME_TAKEN`, `ROLE_SOD_CONFLICT`, `USER_SELF_MODIFICATION`, `LAST_ADMIN_PROTECTED`, `API_CLIENT_REVOKED`, `PRODUCT_CODE_CONFLICT`, `VARIABLE_CODE_CONFLICT`, `POLICY_CONFLICT`, `POLICY_VERSION_FROZEN`, `POLICY_NOT_ACTIVE`, `IDEMPOTENCY_CONFLICT`, `APPROVAL_WORKFLOW_CONFLICT`, `APPROVAL_WORKFLOW_NOT_CONFIGURED`, `APPROVAL_REQUEST_CLOSED`, `APPROVAL_STEP_NOT_ACTIVE`, `APPROVAL_ALREADY_GIVEN`, `APPROVAL_STATE_CONFLICT`, `POLICY_VERSION_SUPERSEDED`, `POLICY_NOT_PUBLISHABLE` | Duplicate username / SoD role violation / admin self-disable or self-role-change / removing last active admin / mutating a revoked API client / product, variable, policy, or approval workflow conflict / frozen version / no active policy / reused `Idempotency-Key` with different payload / missing workflow / approval state conflict. |
+| 409 | `USERNAME_TAKEN`, `ROLE_SOD_CONFLICT`, `USER_SELF_MODIFICATION`, `LAST_ADMIN_PROTECTED`, `USER_MANAGED_BY_API_CLIENT`, `API_CLIENT_REVOKED`, `PRODUCT_CODE_CONFLICT`, `VARIABLE_CODE_CONFLICT`, `POLICY_CONFLICT`, `POLICY_VERSION_FROZEN`, `POLICY_NOT_ACTIVE`, `IDEMPOTENCY_CONFLICT`, `APPROVAL_WORKFLOW_CONFLICT`, `APPROVAL_WORKFLOW_NOT_CONFIGURED`, `APPROVAL_REQUEST_CLOSED`, `APPROVAL_STEP_NOT_ACTIVE`, `APPROVAL_ALREADY_GIVEN`, `APPROVAL_STATE_CONFLICT`, `POLICY_VERSION_SUPERSEDED`, `POLICY_NOT_PUBLISHABLE` | Duplicate username / SoD role violation / admin self-disable or self-role-change / removing last active admin / mutating an API-client service user directly / mutating a revoked API client / product, variable, policy, or approval workflow conflict / frozen version / no active policy / reused `Idempotency-Key` with different payload / missing workflow / approval state conflict. |
 | 422 | `INPUT_VALIDATION_ERROR`, `POLICY_VALIDATION_FAILED`, `POLICY_NOT_EVALUABLE` | Invalid JSON, field, query parameter, or a field that cannot be set / a draft that is incomplete or whose content (RAC expressions, scorecard, decision matrix, test cases) does not validate at submit / a version the simulator or backtester cannot evaluate yet. |
 | 429 | `RATE_LIMITED` | A rate limit was used up (`login`/`refresh` per address, `evaluate` per caller + per `(client, product)` for scoped API clients, and `simulate`/`backtest`/`validate`/`diff`/`review` per caller); wait `Retry-After` seconds. |
 | 503 | `SERVICE_BUSY` | Bcrypt hashing capacity saturated (login, user create, or password update), a duplicate `Idempotency-Key` that waited more than 2 seconds, or the process already handles `HTTP_MAX_IN_FLIGHT` requests (any route except `/health/*`); honour `Retry-After`. |
@@ -145,7 +146,7 @@ curl -s "$B/api/v1/users/$USER_ID" -H "Authorization: Bearer $ADMIN"
 
 # Update user lifecycle, password, or unlock lockout (self-disable returns 409 USER_SELF_MODIFICATION)
 curl -s -X PATCH "$B/api/v1/users/$USER_ID" -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
-  -d '{"status":"ACTIVE","unlock":true}'
+  -d '{"active":true,"unlock":true}'
 
 # Replace roles (last-active-admin removal returns 409 LAST_ADMIN_PROTECTED)
 curl -s -X PUT "$B/api/v1/users/$USER_ID/roles" -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
@@ -177,8 +178,10 @@ curl -s -X PUT "$B/api/v1/api-clients/$CLIENT_ID/products" -H "Authorization: Be
 curl -s -X POST "$B/api/v1/api-clients/$CLIENT_ID/rotate-key" -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
   -d '{"grace_period_seconds":3600}'
 
-# Revoke an API client immediately (204 No Content)
+# Revoke an API client immediately (200 OK with revoked client JSON)
 curl -i -X POST "$B/api/v1/api-clients/$CLIENT_ID/revoke" -H "Authorization: Bearer $ADMIN"
+# HTTP/1.1 200 OK
+# {"id":"...","name":"kta-originator","active":false,"key_prefix":"rfk_...","revoked_at":"2026-12-16T10:00:00Z",...}
 ```
 
 ## Products
@@ -656,11 +659,11 @@ Invalid applicant data against an evaluable version is `422 INPUT_VALIDATION_ERR
 
 ### Historical portfolio backtesting (Phase 3, FEAT-02)
 
-`POST /api/v1/policy-versions/{version_id}/backtest` (`policy:simulate`, shares the `analysis` rate limit) replays up to 2,000 historical `decision.runs` read-only against any policy version and returns the approval-rate delta and 3×3 transition confusion matrix (`APPROVE`, `REFER`, `REJECT`) without modifying production data:
+`POST /api/v1/policy-versions/{version_id}/backtest` (`policy:simulate`, guarded by a dedicated backtest rate limiter and bounded concurrency semaphore) replays between 20 and 2,000 historical `decision.runs` of the policy's product read-only against any policy version, emits a `POLICY_BACKTEST_EXECUTED` audit event, and returns the approval-rate delta and 3×3 transition confusion matrix (`APPROVE`, `REFER`, `REJECT`) without modifying production data:
 
 ```sh
 curl -s -X POST "$B/api/v1/policy-versions/$DRAFT/backtest" -H "Authorization: Bearer $ANALYST" -H 'Content-Type: application/json' \
-  -d '{"product_code":"KTA_DEMO","limit":200}'
+  -d '{"product_code":"KTA_DEMO","sample_limit":200}'
 ```
 
 ## Approval workflows
@@ -782,14 +785,14 @@ The request was approved earlier and version 3 (a rollback copy of version 1) is
 Errors: an unknown version or request is `404 POLICY_VERSION_NOT_FOUND` or `404 APPROVAL_REQUEST_NOT_FOUND`, and a `base_version_id` of another policy is `422 INPUT_VALIDATION_ERROR` (`base_version_id: not_in_policy`).
 ## Audit search (RF-022)
 
-Only an auditor (`audit:read`) may search. Every other role, including the admin, gets `403 FORBIDDEN`. Both operations only read; searching writes no event. `TOKEN` below is the `demo_auditor` token. Responses are from a real run after `./scripts/e2e.sh` (ids and times differ on your stack).
+Only an auditor (`audit:read`) may search. Every other role, including the admin, gets `403 FORBIDDEN`. Both operations only read; searching writes no event. `AUDITOR` below is the `demo_auditor` token. Responses are from a real run after `./scripts/e2e.sh` (ids and times differ on your stack).
 
 ### Approval history of one request
 
 The history of a request is the list of its events, oldest first:
 
 ```sh
-curl -s "$API/audit/events?aggregate_type=APPROVAL_REQUEST&aggregate_id=$REQUEST_ID&order=asc" -H "Authorization: Bearer $TOKEN"
+curl -s "$B/api/v1/audit/events?aggregate_type=APPROVAL_REQUEST&aggregate_id=$REQUEST_ID&order=asc" -H "Authorization: Bearer $AUDITOR"
 ```
 ```json
 {"data":[
@@ -814,7 +817,7 @@ curl -s "$API/audit/events?aggregate_type=APPROVAL_REQUEST&aggregate_id=$REQUEST
 `action`, `aggregate_type`, `aggregate_id`, `actor_id`, `from` (inclusive), `to` (exclusive), `order` (`desc` default, `asc`), `cursor` (keyset pagination from `meta.next_cursor`), `page`, `per_page` (1 to 100):
 
 ```sh
-curl -s "$API/audit/events?action=POLICY_VERSION_PUBLISHED&per_page=1" -H "Authorization: Bearer $TOKEN"
+curl -s "$B/api/v1/audit/events?action=POLICY_VERSION_PUBLISHED&per_page=1" -H "Authorization: Bearer $AUDITOR"
 ```
 ```json
 {"data":[{"id":"58ee07ce-de44-4158-9618-d2bd94553d88","occurred_at":"2026-11-23T17:29:42Z","action":"POLICY_VERSION_PUBLISHED","aggregate_type":"POLICY_VERSION","aggregate_id":"b039a70d-4430-4b00-ba17-356f5e841269",
@@ -827,7 +830,7 @@ An event written without a user (a development seeder) has `"actor": null`. `dat
 ### Decision history
 
 ```sh
-curl -s "$API/audit/decisions?application_id=LOAN-APP-E2E-0001&per_page=2" -H "Authorization: Bearer $TOKEN"
+curl -s "$B/api/v1/audit/decisions?application_id=LOAN-APP-E2E-0001&per_page=2" -H "Authorization: Bearer $AUDITOR"
 ```
 ```json
 {"data":[
@@ -844,7 +847,7 @@ Newest first. The same application was decided three times, by policy versions 1
 All invalid parameters are reported together:
 
 ```sh
-curl -s "$API/audit/events?from=yesterday&order=sideways&per_page=500" -H "Authorization: Bearer $TOKEN"
+curl -s "$B/api/v1/audit/events?from=yesterday&order=sideways&per_page=500" -H "Authorization: Bearer $AUDITOR"
 ```
 ```json
 {"error":{"code":"INPUT_VALIDATION_ERROR","message":"invalid query parameters","details":[
@@ -858,10 +861,10 @@ curl -s "$API/audit/events?from=yesterday&order=sideways&per_page=500" -H "Autho
 
 ### Metrics
 
-Only `ADMIN` and `METRICS_SCRAPER` (`metrics:read`) read `GET /metrics`. Every other role gets `403`, and no token `401`. `ADMIN_TOKEN` below is the `demo_admin` token. The values are from a real run after `./scripts/e2e.sh` on a fresh stack (the output is cut to the lines that matter):
+Only `ADMIN` and `METRICS_SCRAPER` (`metrics:read`) read `GET /metrics`. Every other role gets `403`, and no token `401`. `ADMIN` below is the `demo_admin` token. The values are from a real run after `./scripts/e2e.sh` on a fresh stack (the output is cut to the lines that matter):
 
 ```sh
-curl -si "$HOST/metrics" -H "Authorization: Bearer $ADMIN_TOKEN"
+curl -si "$B/metrics" -H "Authorization: Bearer $ADMIN"
 ```
 ```
 HTTP/1.1 200 OK
@@ -899,9 +902,9 @@ Histograms also have `_bucket{le="..."}` lines (5 ms to 5 s and `+Inf`). The met
 Login and refresh share a burst of 10 per client address and then 30 per minute (a token every two seconds). Evaluate allows a burst of 100 and 1200 per minute per caller (plus per-`(client, product)` limits for scoped `X-API-Key` clients). `simulate`, `backtest`, `validate`, `diff`, and `review` share one budget per caller, a burst of 20 and 60 per minute. A refused request is not processed at all:
 
 ```sh
-for i in $(seq 1 13); do curl -s -o /dev/null -w '%{http_code} ' -X POST "$API/auth/login" \
+for i in $(seq 1 13); do curl -s -o /dev/null -w '%{http_code} ' -X POST "$B/api/v1/auth/login" \
   -H 'Content-Type: application/json' -d '{"username":"demo_analyst","password":"wrong"}'; done
-curl -si -X POST "$API/auth/login" -H 'Content-Type: application/json' -d '{"username":"demo_analyst","password":"wrong"}'
+curl -si -X POST "$B/api/v1/auth/login" -H 'Content-Type: application/json' -d '{"username":"demo_analyst","password":"wrong"}'
 ```
 ```
 HTTP/1.1 429 Too Many Requests

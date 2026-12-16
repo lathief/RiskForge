@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/lathief/RiskForge/app/modules/identity/application"
@@ -94,6 +95,25 @@ func (r *UserRepository) FindByIDForUpdate(ctx context.Context, id string) (doma
 	return r.FindByID(ctx, id)
 }
 
+func (r *UserRepository) IsAPIClientUser(ctx context.Context, userID string) (bool, error) {
+	if !uuidPattern.MatchString(userID) {
+		return false, nil
+	}
+	var exists []bool
+	if err := r.db.Querier(ctx).Select(&exists,
+		`SELECT EXISTS (SELECT 1 FROM identity.api_clients WHERE user_id = $1::uuid)`, userID); err != nil {
+		return false, err
+	}
+	return len(exists) > 0 && exists[0], nil
+}
+
+// LockAdmins serializes admin deactivation and demotion across transactions so two
+// concurrent admins cannot observe count=2 and both remove ADMIN privileges.
+func (r *UserRepository) LockAdmins(ctx context.Context) error {
+	var ok []int
+	return r.db.Querier(ctx).Select(&ok, `SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtext('identity.admins'))) _`)
+}
+
 // FindForToken loads the user and checks token revocation in a single SQL statement (REL-08).
 func (r *UserRepository) FindForToken(ctx context.Context, userID, tokenID string) (domain.User, bool, error) {
 	if !uuidPattern.MatchString(userID) {
@@ -108,14 +128,47 @@ func (r *UserRepository) FindForToken(ctx context.Context, userID, tokenID strin
 	return u, rows[0].TokenRevoked, nil
 }
 
-func (r *UserRepository) RecordLoginFailure(ctx context.Context, userID string, attempts int, lockedUntil *time.Time) error {
-	return r.db.Querier(ctx).Statement(
+type loginFailureRow struct {
+	FailedLoginAttempts int        `db:"failed_login_attempts"`
+	LockedUntil         *time.Time `db:"locked_until"`
+}
+
+func (r *UserRepository) RecordLoginFailure(ctx context.Context, userID string, threshold int, now time.Time, baseDur, maxDur time.Duration) (int, *time.Time, error) {
+	baseSec := baseDur.Seconds()
+	if baseSec <= 0 {
+		baseSec = 30
+	}
+	maxSec := maxDur.Seconds()
+	if maxSec < baseSec {
+		maxSec = baseSec
+	}
+	var rows []loginFailureRow
+	err := r.db.Querier(ctx).Select(&rows,
 		`UPDATE identity.users
-		    SET failed_login_attempts = $2,
-		        locked_until = $3,
+		    SET failed_login_attempts = CASE
+		          WHEN locked_until IS NOT NULL AND locked_until > $3::timestamptz THEN failed_login_attempts
+		          ELSE failed_login_attempts + 1
+		        END,
+		        locked_until = CASE
+		          WHEN locked_until IS NOT NULL AND locked_until > $3::timestamptz THEN locked_until
+		          WHEN $2 > 0 AND failed_login_attempts + 1 >= $2 THEN
+		            GREATEST(
+		              COALESCE(locked_until, '-infinity'::timestamptz),
+		              $3::timestamptz + make_interval(secs => LEAST($5::double precision, $4::double precision * power(2::double precision, LEAST((failed_login_attempts + 1) - $2, 20))))
+		            )
+		          ELSE locked_until
+		        END,
 		        updated_at = now()
-		  WHERE id = $1::uuid`,
-		userID, attempts, lockedUntil)
+		  WHERE id = $1::uuid
+		  RETURNING failed_login_attempts, locked_until`,
+		userID, threshold, now.UTC(), baseSec, maxSec)
+	if err != nil {
+		return 0, nil, err
+	}
+	if len(rows) == 0 {
+		return 0, nil, application.ErrUserNotFound
+	}
+	return rows[0].FailedLoginAttempts, rows[0].LockedUntil, nil
 }
 
 func (r *UserRepository) ResetLoginFailures(ctx context.Context, userID string) error {
@@ -216,11 +269,12 @@ func (r *UserRepository) List(ctx context.Context, f application.UserListFilter)
 		roleArg = string(*f.Role)
 	}
 	if f.Search != "" {
-		searchArg = "%" + f.Search + "%"
+		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(f.Search)
+		searchArg = "%" + escaped + "%"
 	}
 	const where = ` WHERE ($1::boolean IS NULL OR u.active = $1::boolean)
 	   AND ($2::text IS NULL OR EXISTS (SELECT 1 FROM identity.user_roles ur WHERE ur.user_id = u.id AND ur.role_code = $2::text))
-	   AND ($3::text IS NULL OR u.username ILIKE $3::text)`
+	   AND ($3::text IS NULL OR u.username ILIKE $3::text ESCAPE '\')`
 
 	q := r.db.Querier(ctx)
 	var totals []int64

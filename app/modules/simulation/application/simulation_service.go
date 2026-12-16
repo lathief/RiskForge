@@ -71,13 +71,23 @@ type Result struct {
 	Outcome decision.Outcome
 }
 
+// AuditFunc records simulation/backtest audit events without importing the audit module.
+type AuditFunc func(ctx context.Context, action, aggregateType, aggregateID, actorID string, data map[string]any) error
+
 // Service runs single-applicant simulations and historical portfolio backtests.
 type Service struct {
-	source  Source
-	samples SampleSource
+	source      Source
+	samples     SampleSource
+	audit       AuditFunc
+	backtestSem chan struct{}
 }
 
-func NewService(source Source) *Service { return &Service{source: source} }
+func NewService(source Source) *Service {
+	return &Service{
+		source:      source,
+		backtestSem: make(chan struct{}, DefaultMaxConcurrentBacktests),
+	}
+}
 
 // Simulate evaluates the applicant against the version. Errors: ErrVersionNotFound (404),
 // *decision.InputError (422, same issues as a decision), *NotEvaluableError (422), or any other

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -44,15 +45,19 @@ func (f *fakeRepo) FindByID(_ context.Context, id string) (domain.User, error) {
 
 // fakeHasher "hashes" by prefixing, and counts Check calls. A non-nil err simulates overload.
 type fakeHasher struct {
+	mu     sync.Mutex
 	checks int
 	err    error
 }
 
 func (h *fakeHasher) Make(plain string) (string, error) { return "h:" + plain, nil }
 func (h *fakeHasher) Check(_ context.Context, plain, hash string) (bool, error) {
+	h.mu.Lock()
 	h.checks++
-	if h.err != nil {
-		return false, h.err
+	err := h.err
+	h.mu.Unlock()
+	if err != nil {
+		return false, err
 	}
 	return hash == "h:"+plain, nil
 }

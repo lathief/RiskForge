@@ -1,7 +1,10 @@
 package controllers
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"io"
 	"sort"
 	"strconv"
 	"time"
@@ -173,6 +176,8 @@ func (c *ProductController) serviceError(ctx http.Context, op string, err error)
 	}
 }
 
+const maxOptionalBodyBytes = 1 << 20
+
 // bindObject decodes a JSON object and rejects keys outside allowed, so a typo or an
 // attempt to set a read-only field such as code fails loudly instead of being ignored.
 func bindObject(ctx http.Context, allowed map[string]bool) (map[string]any, http.Response) {
@@ -180,6 +185,36 @@ func bindObject(ctx http.Context, allowed map[string]bool) (map[string]any, http
 	if err := ctx.Request().Bind(&body); err != nil || body == nil {
 		return nil, responses.ValidationError(ctx, "request body must be a JSON object")
 	}
+	return rejectUnknownKeys(ctx, body, allowed)
+}
+
+// bindOptionalObject decodes an optional JSON object body. Empty or whitespace-only bodies
+// yield an empty map; malformed JSON, non-object values, or unknown keys fail closed with 422.
+func bindOptionalObject(ctx http.Context, allowed map[string]bool) (map[string]any, http.Response) {
+	origin := ctx.Request().Origin()
+	if origin == nil || origin.Body == nil {
+		return map[string]any{}, nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(origin.Body, maxOptionalBodyBytes+1))
+	if err != nil {
+		return nil, responses.ValidationError(ctx, "request body must be a JSON object")
+	}
+	if len(raw) > maxOptionalBodyBytes {
+		return nil, responses.ValidationError(ctx, "request body is too large")
+	}
+	origin.Body = io.NopCloser(bytes.NewReader(raw))
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return map[string]any{}, nil
+	}
+	var body map[string]any
+	if err := json.Unmarshal(trimmed, &body); err != nil || body == nil {
+		return nil, responses.ValidationError(ctx, "request body must be a JSON object")
+	}
+	return rejectUnknownKeys(ctx, body, allowed)
+}
+
+func rejectUnknownKeys(ctx http.Context, body map[string]any, allowed map[string]bool) (map[string]any, http.Response) {
 	var unknown []string
 	for key := range body {
 		if !allowed[key] {

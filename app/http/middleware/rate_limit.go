@@ -150,12 +150,20 @@ func ByUser(ctx http.Context) string {
 // budget of the limiter (RF-023, SEC-02). It does nothing when limiting is switched off
 // (RATE_LIMIT_ENABLED=false). A refused request still reaches activity.log and the metrics.
 type RateLimit struct {
-	limiter *ratelimit.Limiter
-	key     KeyFunc
+	limiter        *ratelimit.Limiter
+	key            KeyFunc
+	skipAPIClients bool
 }
 
 func NewRateLimit(l *ratelimit.Limiter, key KeyFunc) *RateLimit {
 	return &RateLimit{limiter: l, key: key}
+}
+
+// SkipAPIClients delegates rate limiting for scoped API clients to the controller's
+// per-(client, product) limiter so custom limits are neither capped nor double-charged.
+func (m *RateLimit) SkipAPIClients() *RateLimit {
+	m.skipAPIClients = true
+	return m
 }
 
 func (m *RateLimit) Signature() string { return "rate_limit:" + m.limiter.Name() }
@@ -164,6 +172,12 @@ func (m *RateLimit) Handle(ctx http.Context) {
 	if !ratelimit.Enabled() {
 		ctx.Request().Next()
 		return
+	}
+	if m.skipAPIClients {
+		if p, ok := auth.PrincipalFrom(ctx); ok && p.IsAPIClient() {
+			ctx.Request().Next()
+			return
+		}
 	}
 	ok, wait, untracked := m.limiter.Take(m.key(ctx))
 	if untracked {

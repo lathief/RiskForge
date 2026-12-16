@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: RiskForge API
-  version: 0.22.0
+  version: 1.0.0
   summary: Credit decision policy platform (synthetic demo data only).
   description: |
     Contract for the full RiskForge platform (RF-001 to RF-026, M1/M5 hardening, Phase 2 performance/security hardening, and Phase 3 user/API-client lifecycle, adverse action reason codes, and historical backtesting).
@@ -62,13 +62,13 @@ tags:
   - name: Decisions
     description: Credit decisions against the active policy (RF-014).
   - name: Simulation
-    description: Policy simulator. Evaluates a draft or any version and stores nothing (RF-017).
+    description: Policy simulator and historical portfolio backtesting. Evaluates a draft or any version against a single applicant (RF-017) or replays historical decision runs read-only with a k-anonymity floor of 20 runs and an audit event (FEAT-02).
   - name: Approval
     description: Approval workflow configuration, versioned tiers with role, scope, and quorum (RF-018), and approval requests with the approval state machine (RF-019).
   - name: Metrics
     description: Operator metrics of the process in the Prometheus text format (RF-023).
   - name: Audit
-    description: Auditor searches of the append-only audit event log, which holds the approval history, and of the stored decisions (RF-022).
+    description: Auditor searches of the append-only audit event log (auth lifecycle, access denials, user/API-client management, policy authoring, backtest executions, and approval/publication history) and of the stored decisions (RF-022).
 
 paths:
   /health/live:
@@ -291,6 +291,7 @@ paths:
             Cache-Control:
               schema: { type: string, const: no-store }
         "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "408": { $ref: "#/components/responses/RequestTimeout" }
         "413": { $ref: "#/components/responses/PayloadTooLarge" }
         "422": { $ref: "#/components/responses/ValidationError" }
@@ -2148,7 +2149,7 @@ paths:
         - name: status
           in: query
           description: Only requests in this status. `PENDING` is the approvers' queue.
-          schema: { type: string, enum: [PENDING, APPROVED, REJECTED], example: PENDING }
+          schema: { type: string, enum: [PENDING, APPROVED, REJECTED, SUPERSEDED], example: PENDING }
         - name: product_code
           in: query
           schema: { type: string, maxLength: 32, example: KTA_DEMO }
@@ -2435,10 +2436,12 @@ paths:
       tags: [Simulation]
       summary: Backtest a policy version against historical decisions
       description: |
-        Replays up to `sample_limit` (default 500, max 2000) historical `decision.runs` through
-        a candidate policy version using a bounded worker pool and compiled policy cache without
-        mutating production tables (FEAT-02). Returns approval-rate deltas and a 3×3 decision
-        transition confusion matrix (`APPROVE`, `REFER`, `REJECT`).
+        Replays between 20 and `sample_limit` (default 500, max 2000) historical `decision.runs`
+        of the candidate policy version's product through a bounded worker pool and compiled
+        policy cache without mutating production tables (FEAT-02). Enforces a k-anonymity floor
+        of 20 evaluated runs, records a `POLICY_BACKTEST_EXECUTED` audit event, and returns
+        approval-rate deltas plus a 3×3 decision transition confusion matrix (`APPROVE`, `REFER`,
+        `REJECT`).
       operationId: backtestPolicyVersion
       x-required-permission: policy:simulate
       requestBody:
@@ -2478,10 +2481,11 @@ paths:
                       code: INPUT_VALIDATION_ERROR
                       message: invalid backtest request
                       details:
-                        - { field: limit, issue: must_be_between_1_and_2000 }
+                        - { field: sample_limit, issue: must_be_between_20_and_2000 }
                     request_id: 1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d
         "429": { $ref: "#/components/responses/RateLimited" }
         "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/ServiceBusy" }
 
   /api/v1/decisions:
     get:
@@ -3138,7 +3142,7 @@ components:
         product_code: { $ref: "#/components/schemas/ProductCode" }
         from: { type: string, format: date-time }
         to: { type: string, format: date-time }
-        sample_limit: { type: integer, minimum: 1, maximum: 2000, default: 500 }
+        sample_limit: { type: integer, minimum: 20, maximum: 2000, default: 500 }
 
     BacktestDecisionCounts:
       type: object
@@ -3667,8 +3671,8 @@ components:
         id: { $ref: "#/components/schemas/ApprovalRequestId" }
         status:
           type: string
-          enum: [PENDING, APPROVED, REJECTED]
-          description: PENDING until the last step reaches its quorum (APPROVED) or an approver rejects (REJECTED). A request closes once and never reopens.
+          enum: [PENDING, APPROVED, REJECTED, SUPERSEDED]
+          description: PENDING until the last step reaches its quorum (APPROVED), an approver rejects (REJECTED), or a newer version of the same package is published (SUPERSEDED). A request closes once and never reopens.
         current_step:
           type: [integer, "null"]
           minimum: 1
@@ -5086,6 +5090,7 @@ components:
                 - ROLE_SOD_CONFLICT
                 - USER_SELF_MODIFICATION
                 - LAST_ADMIN_PROTECTED
+                - USER_MANAGED_BY_API_CLIENT
                 - API_CLIENT_NOT_FOUND
                 - API_CLIENT_REVOKED
                 - INTERNAL_ERROR
@@ -5123,7 +5128,7 @@ components:
         action:
           type: string
           pattern: "^[A-Z][A-Z0-9_]{2,63}$"
-          description: "What happened, for example `AUTH_LOGIN_SUCCEEDED`, `ACCESS_DENIED`, `USER_CREATED`, `API_CLIENT_CREATED`, `PRODUCT_UPDATED`, `DICTIONARY_VARIABLE_UPDATED`, `POLICY_DRAFT_UPDATED`, `POLICY_VERSION_PUBLISHED`, `APPROVAL_REQUEST_OPENED`, `APPROVAL_ACTION_RECORDED`, `APPROVAL_REQUEST_CLOSED`, `APPROVAL_WORKFLOW_CREATED`, `APPROVAL_WORKFLOW_VERSION_CREATED`."
+          description: "What happened, for example `AUTH_LOGIN_SUCCEEDED`, `AUTH_LOGIN_FAILED`, `AUTH_ACCOUNT_LOCKED`, `AUTH_TOKEN_REFRESHED`, `AUTH_REFRESH_REUSE_DETECTED`, `AUTH_LOGOUT`, `ACCESS_DENIED`, `USER_CREATED`, `API_CLIENT_CREATED`, `PRODUCT_UPDATED`, `DICTIONARY_VARIABLE_UPDATED`, `POLICY_DRAFT_UPDATED`, `POLICY_BACKTEST_EXECUTED`, `POLICY_VERSION_PUBLISHED`, `APPROVAL_REQUEST_OPENED`, `APPROVAL_ACTION_RECORDED`, `APPROVAL_REQUEST_CLOSED`, `APPROVAL_REQUEST_SUPERSEDED`, `APPROVAL_WORKFLOW_CREATED`, `APPROVAL_WORKFLOW_VERSION_CREATED`."
         aggregate_type: { type: string, pattern: "^[A-Z][A-Z0-9_]{2,63}$", description: "The kind of entity: `USER`, `API_CLIENT`, `ACCESS_CONTROL`, `PRODUCT_SCOPE`, `PRODUCT`, `DICTIONARY_VARIABLE`, `POLICY_DRAFT`, `POLICY_VERSION`, `APPROVAL_WORKFLOW`, or `APPROVAL_REQUEST`." }
         aggregate_id: { type: string, description: The id of the entity. }
         actor:

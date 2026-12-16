@@ -30,8 +30,15 @@ type DecisionController struct {
 	service      *application.EvaluationService
 	history      *application.HistoryService
 	productLimit *ratelimit.Limiter
-	customLimits sync.Map // key: "<clientID>:<perMin>:<burst>" -> *ratelimit.Limiter
+	customLimits sync.Map // key: clientID -> *clientLimiterEntry
 	onDenied     DecisionAccessDeniedHook
+}
+
+type clientLimiterEntry struct {
+	mu      sync.Mutex
+	limiter *ratelimit.Limiter
+	perMin  int
+	burst   int
 }
 
 func NewDecisionController(service *application.EvaluationService) *DecisionController {
@@ -214,8 +221,18 @@ func outcomeOf(err error) string {
 
 // evaluate is Evaluate without the metrics; its second result is the outcome label.
 func (c *DecisionController) evaluate(ctx http.Context) (http.Response, string) {
+	principal, ok := auth.PrincipalFrom(ctx)
+	if !ok {
+		return responses.Unauthenticated(ctx), "unauthenticated"
+	}
 	body, resp := bindObject(ctx, map[string]bool{"application_id": true, "product_code": true, "applicant": true})
 	if resp != nil {
+		if principal.IsAPIClient() && ratelimit.Enabled() {
+			if wait, limited := c.checkClientProductRateLimit(principal, "_"); limited {
+				metrics.RateLimited.Inc("decision")
+				return responses.TooManyRequests(ctx, retryAfterSeconds(wait)), "rate_limited"
+			}
+		}
 		return resp, "input_error"
 	}
 	var details []responses.Detail
@@ -232,24 +249,20 @@ func (c *DecisionController) evaluate(ctx http.Context) (http.Response, string) 
 	if len(details) > 0 {
 		return responses.ValidationError(ctx, "invalid decision request", details...), "input_error"
 	}
-	principal, ok := auth.PrincipalFrom(ctx)
-	if !ok {
-		return responses.Unauthenticated(ctx), "unauthenticated"
-	}
 	if code != "" && !principal.CanAccessProduct(code) {
 		if c.onDenied != nil {
 			c.onDenied(ctx.Context(), principal.UserID, principal.APIClientID, code)
 		}
 		return responses.Forbidden(ctx), "forbidden"
 	}
-	if principal.IsAPIClient() && code != "" && ratelimit.Enabled() {
-		if wait, limited := c.checkClientProductRateLimit(principal, code); limited {
+	if principal.IsAPIClient() && ratelimit.Enabled() {
+		bucketCode := code
+		if bucketCode == "" {
+			bucketCode = "_"
+		}
+		if wait, limited := c.checkClientProductRateLimit(principal, bucketCode); limited {
 			metrics.RateLimited.Inc("decision")
-			seconds := int(math.Ceil(wait.Round(time.Millisecond).Seconds()))
-			if seconds < 1 {
-				seconds = 1
-			}
-			return responses.TooManyRequests(ctx, strconv.Itoa(seconds)), "rate_limited"
+			return responses.TooManyRequests(ctx, retryAfterSeconds(wait)), "rate_limited"
 		}
 	}
 
@@ -266,6 +279,14 @@ func (c *DecisionController) evaluate(ctx http.Context) (http.Response, string) 
 	return ctx.Response().Json(http.StatusOK, toDecisionResponse(result.Decision)), outcome
 }
 
+func retryAfterSeconds(wait time.Duration) string {
+	seconds := int(math.Ceil(wait.Round(time.Millisecond).Seconds()))
+	if seconds < 1 {
+		seconds = 1
+	}
+	return strconv.Itoa(seconds)
+}
+
 func (c *DecisionController) checkClientProductRateLimit(p identitydomain.Principal, productCode string) (time.Duration, bool) {
 	limiter := c.productLimit
 	if p.RateLimitPerMin > 0 {
@@ -273,14 +294,26 @@ func (c *DecisionController) checkClientProductRateLimit(p identitydomain.Princi
 		if burst < 1 {
 			burst = p.RateLimitPerMin
 		}
-		cacheKey := p.APIClientID + ":" + strconv.Itoa(p.RateLimitPerMin) + ":" + strconv.Itoa(burst)
-		if existing, ok := c.customLimits.Load(cacheKey); ok {
-			limiter = existing.(*ratelimit.Limiter)
+		var entry *clientLimiterEntry
+		if existing, ok := c.customLimits.Load(p.APIClientID); ok {
+			entry = existing.(*clientLimiterEntry)
 		} else {
-			fresh := ratelimit.New("decision_client", p.RateLimitPerMin, burst)
-			actual, _ := c.customLimits.LoadOrStore(cacheKey, fresh)
-			limiter = actual.(*ratelimit.Limiter)
+			fresh := &clientLimiterEntry{
+				limiter: ratelimit.New("decision_client", p.RateLimitPerMin, burst),
+				perMin:  p.RateLimitPerMin,
+				burst:   burst,
+			}
+			actual, _ := c.customLimits.LoadOrStore(p.APIClientID, fresh)
+			entry = actual.(*clientLimiterEntry)
 		}
+		entry.mu.Lock()
+		if entry.perMin != p.RateLimitPerMin || entry.burst != burst {
+			entry.limiter.Configure(p.RateLimitPerMin, burst)
+			entry.perMin = p.RateLimitPerMin
+			entry.burst = burst
+		}
+		limiter = entry.limiter
+		entry.mu.Unlock()
 	}
 	if limiter == nil {
 		return 0, false

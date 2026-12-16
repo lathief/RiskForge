@@ -21,6 +21,7 @@ func Boot() contractsfoundation.Application {
 	app := foundation.Setup().
 		WithMigrations(Migrations).
 		WithSeeders(Seeders).
+		WithCommands(Commands).
 		WithMiddleware(func(handler contractsconfiguration.Middleware) {
 			handler.Prepend(middleware.NewRequestID())
 			handler.Prepend(middleware.NewSecurityHeaders())
@@ -33,7 +34,6 @@ func Boot() contractsfoundation.Application {
 		}).
 		WithRouting(func() {
 			routes.Api()
-			routes.Grpc()
 		}).
 		WithProviders(Providers).
 		// Drain before the HTTP server (-100), close DB pool after the HTTP server (+50).

@@ -7,6 +7,9 @@ const (
 	// RequestID holds the correlation ID (string). Shared with the logging package so
 	// that log entries written from ctx.Context() carry it.
 	RequestID = logging.RequestIDKey
+	// TraceID and SpanID hold W3C traceparent correlation identifiers when present.
+	TraceID = logging.TraceIDKey
+	SpanID  = logging.SpanIDKey
 	// Module holds the module label (string) of the route that handles the request.
 	Module = logging.ModuleKey
 	// Principal holds the authenticated caller (domain.Principal).

@@ -52,12 +52,7 @@ if [ -n "$PROJECT" ]; then
   API="http://127.0.0.1:$PORT"
   export RISKFORGE_HOST_PORT="$PORT"
   echo "starting $PROJECT on $API (the first start compiles the app and takes a few minutes)"
-  compose up -d >/dev/null
-  for _ in $(seq 1 120); do
-    curl -fsS "$API/health/ready" >/dev/null 2>&1 && break
-    sleep 5
-  done
-  curl -fsS "$API/health/ready" >/dev/null || { echo "the stack did not become ready"; compose logs --tail 40 api; exit 1; }
+  compose up -d --wait >/dev/null || { echo "the stack did not become ready"; compose logs --tail 40 api; exit 1; }
   compose exec -T api ./artisan migrate >/dev/null
   compose exec -T api ./artisan db:seed >/dev/null
 fi
@@ -344,6 +339,85 @@ if [ "$limited" = 1 ]; then
 else
   echo "FAIL [$section] 60 rapid diff requests were never limited (is RATE_LIMIT_ENABLED=false?)"; exit 1
 fi
+fi
+
+if wanted P3; then
+heading "Phase 3: adverse action codes, scoped API clients, refresh reuse, backtest"
+
+# 1. Deterministic SCORE_FACTOR_* adverse action reason codes on matrix REFER.
+REFER_SCORE='{"application_id":"LOAN-APP-P3-REFER","product_code":"KTA_DEMO","applicant":{"age_years":50,"monthly_income":"10000000.00","existing_installment":"4800000.00","employment_tenure_months":6,"slik_max_kol":1,"is_blacklisted":false}}'
+r=$(call POST /decisions/evaluate "$LA" "$REFER_SCORE" "Idempotency-Key: $run-p3-refer")
+check "matrix REFER returns SCORE_FACTOR_* reason codes" 200 "$r" 'SCORE_FACTOR_DSR_BAND'
+check "adverse action codes include tenure and age" 200 "$r" 'SCORE_FACTOR_EMPLOYMENT_TENURE'
+
+# 2. Scoped API client: create, evaluate allowed product, cross-product 403, rotate, revoke.
+r=$(call POST /api-clients "$AD" '{"name":"e2e-kta-client","product_codes":["KTA_DEMO"],"rate_limit_per_min":600,"rate_limit_burst":50}')
+check "create scoped API client" 201 "$r" '"api_key":"rfk_'
+CID=$(field id "$r")
+KEY1=$(field api_key "$r")
+
+r_code=$(curl -s -o "$TMP/body" -w '%{http_code}' -X POST "$B/decisions/evaluate" \
+  -H 'Content-Type: application/json' -H "X-API-Key: $KEY1" -H "Idempotency-Key: $run-p3-key1" \
+  -d "$DECISION")
+check "API key evaluates allowed product KTA_DEMO" 200 "$r_code $(cat "$TMP/body")" '"final_decision":"APPROVE"'
+
+OTHER_DECISION=$(sed 's/"product_code":"KTA_DEMO"/"product_code":"OTHER_PROD"/' <<<"$DECISION")
+r_code=$(curl -s -o "$TMP/body" -w '%{http_code}' -X POST "$B/decisions/evaluate" \
+  -H 'Content-Type: application/json' -H "X-API-Key: $KEY1" -H "Idempotency-Key: $run-p3-cross" \
+  -d "$OTHER_DECISION")
+check "API key cross-product request returns 403" 403 "$r_code $(cat "$TMP/body")" 'FORBIDDEN'
+
+r=$(call POST "/api-clients/$CID/rotate-key" "$AD" '{"grace_period_seconds":3600}')
+check "rotate API key with grace period" 200 "$r" '"secondary_key_prefix":"rfk_'
+KEY2=$(field api_key "$r")
+
+r_code=$(curl -s -o "$TMP/body" -w '%{http_code}' "$B/decisions" -H "X-API-Key: $KEY1")
+check "old API key still works during grace window" 200 "$r_code $(cat "$TMP/body")" '"data"'
+r_code=$(curl -s -o "$TMP/body" -w '%{http_code}' "$B/decisions" -H "X-API-Key: $KEY2")
+check "new API key works immediately" 200 "$r_code $(cat "$TMP/body")" '"data"'
+
+check "revoke API client returns 200" 200 "$(call POST "/api-clients/$CID/revoke" "$AD" '{}')" '"active":false'
+r_code=$(curl -s -o "$TMP/body" -w '%{http_code}' "$B/decisions" -H "X-API-Key: $KEY2")
+check "revoked API key returns 401" 401 "$r_code $(cat "$TMP/body")" 'UNAUTHENTICATED'
+
+# 3. Historical portfolio backtesting (k-anonymity floor >= 20, confusion matrix, audit event).
+for i in $(seq 1 20); do
+  r=$(call POST /decisions/evaluate "$LA" "$DECISION" "Idempotency-Key: $run-p3-bt-$i")
+  [ "${r%% *}" = 200 ] || { echo "FAIL [$section] seed backtest decision $i failed: $r"; exit 1; }
+done
+BT_POL=$(field id "$(call GET "/policies?per_page=1" "$AN")")
+r=$(call POST "/policies/$BT_POL/clone" "$AN" '{"description":"Phase 3 backtest draft"}')
+check "clone draft for backtesting" 201 "$r"
+BT_V=$(field id "$r")
+BT_RULES='{"rules":[{"rule_code":"RAC_MIN_AGE","reason_code":"AGE_BELOW_MINIMUM","action":"REJECT","expression":"age_years >= 30"},{"rule_code":"RAC_BLACKLIST","reason_code":"BLACKLISTED","action":"REJECT","expression":"is_blacklisted == false"},{"rule_code":"RAC_SLIK","reason_code":"SLIK_REVIEW_REQUIRED","action":"REFER","expression":"slik_max_kol <= 2"}]}'
+check "tighten backtest draft min age to 30" 200 "$(call PUT "/policy-versions/$BT_V/rac-rules" "$AN" "$BT_RULES")"
+check "backtest refuses sample_limit below k-anonymity floor" 422 "$(call POST "/policy-versions/$BT_V/backtest" "$AN" '{"sample_limit":5}')" 'must_be_between_20_and_2000'
+check "backtest refuses mismatched product_code" 422 "$(call POST "/policy-versions/$BT_V/backtest" "$AN" '{"product_code":"OTHER_PROD","sample_limit":50}')" 'must_match_policy_product'
+r=$(call POST "/policy-versions/$BT_V/backtest" "$AN" '{"sample_limit":100}')
+check "backtest returns confusion matrix and approval_rate_delta" 200 "$r" '"status":"BACKTESTED"'
+check "backtest emits POLICY_BACKTEST_EXECUTED audit event" 200 "$(call GET "/audit/events?action=POLICY_BACKTEST_EXECUTED&aggregate_id=$BT_V" "$AU")" 'POLICY_BACKTEST_EXECUTED'
+
+# 4. Refresh token rotation and reuse detection (on a dedicated temporary user so demo tokens stay valid).
+# M1 already spent 9 of the 10-burst login/refresh IP bucket (30/min = 0.5 tok/s); wait 8s so the
+# 4 calls below (login + refresh + reuse + revoked refresh) never collide with the login rate limiter.
+sleep 8
+r=$(call POST /users "$AD" '{"username":"e2e_refresh_user","password":"StrongPassword!123","roles":["RISK_ANALYST"]}')
+check "create temp user for refresh rotation test" 201 "$r" '"username":"e2e_refresh_user"'
+r=$(call POST /auth/login "" '{"username":"e2e_refresh_user","password":"StrongPassword!123"}')
+check "temp user login issues refresh_token" 200 "$r" '"refresh_token"'
+RT1=$(field refresh_token "$r")
+
+r=$(call POST /auth/refresh "" "{\"refresh_token\":\"$RT1\"}")
+check "refresh rotates token pair" 200 "$r" '"refresh_token"'
+RT2=$(field refresh_token "$r")
+AT2=$(field access_token "$r")
+check "rotated access token works" 200 "$(call GET /auth/me "$AT2")" '"username":"e2e_refresh_user"'
+
+check "reusing rotated refresh token triggers 401 reuse detection" 401 "$(call POST /auth/refresh "" "{\"refresh_token\":\"$RT1\"}")" 'UNAUTHENTICATED'
+check "reuse detection revokes rotated refresh token too" 401 "$(call POST /auth/refresh "" "{\"refresh_token\":\"$RT2\"}")" 'UNAUTHENTICATED'
+check "reuse detection revokes active access token too" 401 "$(call GET /auth/me "$AT2")" 'UNAUTHENTICATED'
+# Give the IP login/refresh bucket headroom before smoke-postman.sh logs in.
+sleep 4
 fi
 
 echo

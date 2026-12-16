@@ -30,5 +30,7 @@ func Migrations() []schema.Migration {
 		&migrations.M20261211000002AddMetricsScraperRole{},
 		&migrations.M20261212000001AddIdentityLifecycleAndSessions{},
 		&migrations.M20261212000002CreateAPIClientsTables{},
+		&migrations.M20261216000001HardenApprovalLifecycle{},
+		&migrations.M20261216000002GrantLeastPrivilegeAppRole{},
 	}
 }

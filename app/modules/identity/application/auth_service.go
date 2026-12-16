@@ -34,6 +34,9 @@ var (
 	ErrSelfModification = errors.New("cannot deactivate or remove ADMIN role from your own account")
 	// ErrLastAdmin is returned when a change would leave zero active ADMIN accounts.
 	ErrLastAdmin = errors.New("cannot deactivate or demote the last active ADMIN account")
+	// ErrServiceUserManagedByAPIClient is returned when a caller tries to mutate a service
+	// account provisioned for an API client through the human user management endpoints.
+	ErrServiceUserManagedByAPIClient = errors.New("service user is managed by an API client and cannot be modified directly")
 )
 
 // AuditEvent is one identity domain event written to audit.events.
@@ -89,7 +92,9 @@ type UserRepository interface {
 type SessionRepository interface {
 	// FindForToken loads the user and checks whether tokenID is revoked in a single statement.
 	FindForToken(ctx context.Context, userID, tokenID string) (user domain.User, tokenRevoked bool, err error)
-	RecordLoginFailure(ctx context.Context, userID string, attempts int, lockedUntil *time.Time) error
+	// RecordLoginFailure atomically increments failed_login_attempts and sets locked_until
+	// with exponential backoff when threshold is reached, returning the post-update state.
+	RecordLoginFailure(ctx context.Context, userID string, threshold int, now time.Time, baseDur, maxDur time.Duration) (attempts int, lockedUntil *time.Time, err error)
 	ResetLoginFailures(ctx context.Context, userID string) error
 	RevokeAccessToken(ctx context.Context, tokenID, userID string, expiresAt time.Time) error
 	InsertRefreshToken(ctx context.Context, userID, tokenHash string, expiresAt time.Time) error
@@ -113,6 +118,7 @@ type AuthService struct {
 	sessions SessionRepository
 	tx       tx.Manager
 	audit    AuditTrail
+	logErr   func(ctx context.Context, msg string, err error)
 	lockout  LockoutConfig
 	now      func() time.Time
 
@@ -139,6 +145,12 @@ func (s *AuthService) WithSessions(sessions SessionRepository, txm tx.Manager) *
 // WithAudit attaches an append-only audit trail for auth events.
 func (s *AuthService) WithAudit(audit AuditTrail) *AuthService {
 	s.audit = audit
+	return s
+}
+
+// WithErrorLogger attaches a structured error sink for best-effort persistence warnings.
+func (s *AuthService) WithErrorLogger(fn func(ctx context.Context, msg string, err error)) *AuthService {
+	s.logErr = fn
 	return s
 }
 
@@ -235,19 +247,34 @@ func (s *AuthService) Authenticate(ctx context.Context, username, password strin
 func (s *AuthService) handleFailedAttempt(ctx context.Context, user domain.User, now time.Time) {
 	nextAttempts := user.FailedLoginAttempts + 1
 	var lockedUntil *time.Time
-	if s.lockout.Threshold > 0 && nextAttempts >= s.lockout.Threshold {
+	if s.sessions != nil {
+		base := s.lockout.BaseDuration
+		if base <= 0 {
+			base = 30 * time.Second
+		}
+		maxDur := s.lockout.MaxDuration
+		if maxDur < base {
+			maxDur = base
+		}
+		attempts, locked, err := s.sessions.RecordLoginFailure(ctx, user.ID, s.lockout.Threshold, now, base, maxDur)
+		if err != nil {
+			if s.logErr != nil {
+				s.logErr(ctx, "auth: record login failure failed", err)
+			}
+		} else {
+			nextAttempts = attempts
+			lockedUntil = locked
+		}
+	} else if s.lockout.Threshold > 0 && nextAttempts >= s.lockout.Threshold {
 		dur := s.backoffDuration(nextAttempts - s.lockout.Threshold)
 		t := now.Add(dur)
 		lockedUntil = &t
-	}
-	if s.sessions != nil {
-		_ = s.sessions.RecordLoginFailure(ctx, user.ID, nextAttempts, lockedUntil)
 	}
 	s.recordBestEffort(ctx, AuditEvent{
 		Action: "AUTH_LOGIN_FAILED", AggregateType: "USER", AggregateID: user.ID,
 		Data: map[string]any{"reason": "invalid_credentials", "failed_attempts": nextAttempts},
 	})
-	if lockedUntil != nil {
+	if lockedUntil != nil && now.Before(*lockedUntil) {
 		s.recordBestEffort(ctx, AuditEvent{
 			Action: "AUTH_ACCOUNT_LOCKED", AggregateType: "USER", AggregateID: user.ID,
 			Data: map[string]any{
@@ -296,8 +323,8 @@ func (s *AuthService) PrincipalByID(ctx context.Context, userID string) (domain.
 }
 
 // PrincipalForToken resolves the caller in a single query, verifying active status,
-// token_version, and per-token revocation (identity.revoked_tokens).
-func (s *AuthService) PrincipalForToken(ctx context.Context, userID, tokenID string, tokenVersion int64) (domain.Principal, error) {
+// token_version, tokens_valid_after, and per-token revocation (identity.revoked_tokens).
+func (s *AuthService) PrincipalForToken(ctx context.Context, userID, tokenID string, tokenVersion int64, issuedAt time.Time) (domain.Principal, error) {
 	if s.sessions == nil {
 		return s.PrincipalByID(ctx, userID)
 	}
@@ -316,6 +343,12 @@ func (s *AuthService) PrincipalForToken(ctx context.Context, userID, tokenID str
 	}
 	if tokenVersion == 0 && user.TokenVersion > 1 {
 		return domain.Principal{}, ErrUnauthenticated
+	}
+	if user.TokensValidAfter != nil {
+		cutoff := user.TokensValidAfter.UTC().Truncate(time.Second)
+		if issuedAt.IsZero() || issuedAt.UTC().Before(cutoff) {
+			return domain.Principal{}, ErrUnauthenticated
+		}
 	}
 	return user.Principal(), nil
 }

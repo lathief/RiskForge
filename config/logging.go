@@ -94,11 +94,6 @@ func init() {
 				"print":     config.Env("LOG_PRINT", false),
 				"formatter": "text",
 			},
-			"otel": map[string]any{
-				"driver":          "otel",
-				"instrument_name": config.GetString("APP_NAME", "github.com/lathief/RiskForge/log"),
-				"level":           config.Env("LOG_LEVEL", "debug"),
-			},
 		},
 	})
 }

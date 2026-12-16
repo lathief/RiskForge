@@ -182,23 +182,17 @@ func (c *APIClientController) ReplaceProducts(ctx http.Context) http.Response {
 
 // RotateKey rotates the client's key with an optional grace period for zero-downtime migration.
 func (c *APIClientController) RotateKey(ctx http.Context) http.Response {
+	body, resp := bindOptionalObject(ctx, map[string]bool{"grace_period_seconds": true})
+	if resp != nil {
+		return resp
+	}
 	grace := domain.DefaultRotationGrace
-	if ctx.Request().Origin().Body != nil {
-		var body map[string]any
-		if err := ctx.Request().Bind(&body); err == nil && body != nil {
-			var details []responses.Detail
-			for k := range body {
-				if k != "grace_period_seconds" {
-					details = append(details, responses.Detail{Field: k, Issue: "not_allowed"})
-				}
-			}
-			if sec := intField(body, "grace_period_seconds", &details); sec != nil {
-				grace = time.Duration(*sec) * time.Second
-			}
-			if len(details) > 0 {
-				return responses.ValidationError(ctx, "invalid rotation request", details...)
-			}
-		}
+	var details []responses.Detail
+	if sec := intField(body, "grace_period_seconds", &details); sec != nil {
+		grace = time.Duration(*sec) * time.Second
+	}
+	if len(details) > 0 {
+		return responses.ValidationError(ctx, "invalid rotation request", details...)
 	}
 
 	issued, err := c.service.RotateKey(ctx.Context(), actorID(ctx), ctx.Request().Route("client_id"), grace)

@@ -1,15 +1,24 @@
 package feature
 
 import (
+	"context"
+	"errors"
 	"os"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/goravel/framework/contracts/http"
 	contractstesting "github.com/goravel/framework/contracts/testing/http"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/lathief/RiskForge/app/facades"
+	auditapp "github.com/lathief/RiskForge/app/modules/audit/application"
+	auditinfra "github.com/lathief/RiskForge/app/modules/audit/infrastructure"
+	identityapp "github.com/lathief/RiskForge/app/modules/identity/application"
+	identityinfra "github.com/lathief/RiskForge/app/modules/identity/infrastructure"
+	"github.com/lathief/RiskForge/app/platform/database"
 	"github.com/lathief/RiskForge/database/seeders"
 	"github.com/lathief/RiskForge/tests"
 )
@@ -257,4 +266,118 @@ func (s *UserManagementTestSuite) TestPerAccountLockoutAndAdminUnlock() {
 	var lockedEvents []int
 	s.Require().NoError(facades.DB().Select(&lockedEvents, `SELECT COUNT(*) FROM audit.events WHERE action = 'AUTH_ACCOUNT_LOCKED' AND aggregate_id = $1`, userID))
 	s.GreaterOrEqual(lockedEvents[0], 1)
+}
+
+func (s *UserManagementTestSuite) TestConcurrentFailedLoginsEnforceAtomicLockoutThreshold() {
+	resp, err := s.req(s.adminToken).Post("/api/v1/users", strings.NewReader(
+		`{"username":"phase3_lockout_race","password":"strong-password-123","roles":["RISK_ANALYST"]}`))
+	s.Require().NoError(err)
+	resp.AssertCreated()
+	created, err := resp.Json()
+	s.Require().NoError(err)
+	userID := created["id"].(string)
+
+	dbMgr := database.NewManager(facades.DB()).WithModule("identity")
+	userRepo := identityinfra.NewUserRepository(dbMgr)
+	hasher := identityinfra.NewPasswordHasher(facades.Hash(), 32, 2*time.Second)
+	authSvc := identityapp.NewAuthService(userRepo, hasher).
+		WithSessions(userRepo, dbMgr).
+		WithLockout(identityapp.DefaultLockoutConfig())
+
+	const workers = 20
+	var wg sync.WaitGroup
+	errs := make([]error, workers)
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, errs[idx] = authSvc.Authenticate(context.Background(), "phase3_lockout_race", "wrong-password-123")
+		}(i)
+	}
+	wg.Wait()
+	for _, authErr := range errs {
+		s.ErrorIs(authErr, identityapp.ErrInvalidCredentials)
+	}
+
+	showResp, err := s.req(s.adminToken).Get("/api/v1/users/" + userID)
+	s.Require().NoError(err)
+	showResp.AssertOk()
+	showBody, err := showResp.Json()
+	s.Require().NoError(err)
+	s.Equal(float64(5), showBody["failed_login_attempts"], "concurrent burst must not lose updates or exceed lockout threshold")
+	s.NotNil(showBody["locked_until"])
+
+	// Even with the right password, the account is locked immediately after the burst.
+	s.loginRaw("phase3_lockout_race", "strong-password-123").AssertUnauthorized()
+}
+
+func (s *UserManagementTestSuite) TestConcurrentAdminDeactivationPreservesAtLeastOneAdmin() {
+	respA, err := s.req(s.adminToken).Post("/api/v1/users", strings.NewReader(
+		`{"username":"phase3_admin_a","password":"strong-password-123","roles":["ADMIN"]}`))
+	s.Require().NoError(err)
+	respA.AssertCreated()
+	bodyA, _ := respA.Json()
+	idA := bodyA["id"].(string)
+
+	respB, err := s.req(s.adminToken).Post("/api/v1/users", strings.NewReader(
+		`{"username":"phase3_admin_b","password":"strong-password-123","roles":["ADMIN"]}`))
+	s.Require().NoError(err)
+	respB.AssertCreated()
+	bodyB, _ := respB.Json()
+	idB := bodyB["id"].(string)
+
+	tokA := s.loginToken("phase3_admin_a", "strong-password-123")
+
+	// Deactivate demo_admin so exactly 2 active admins remain (admin_a and admin_b).
+	// Deactivating bumps demo_admin's token_version and tokens_valid_after, so restore the
+	// account and refresh s.adminToken in Cleanup for subsequent tests in this suite.
+	var demoAdminIDs []string
+	s.Require().NoError(facades.DB().Select(&demoAdminIDs, `SELECT id::text FROM identity.users WHERE username = 'demo_admin'`))
+	s.T().Cleanup(func() {
+		_ = facades.DB().Statement(`UPDATE identity.users SET active = TRUE, tokens_valid_after = NULL WHERE username = 'demo_admin'`)
+		s.adminToken = s.loginToken("demo_admin", demoPassword)
+	})
+	deactDemo, err := s.req(tokA).Patch("/api/v1/users/"+demoAdminIDs[0], strings.NewReader(`{"active":false}`))
+	s.Require().NoError(err)
+	deactDemo.AssertOk()
+
+	dbMgr := database.NewManager(facades.DB()).WithModule("identity")
+	userRepo := identityinfra.NewUserRepository(dbMgr)
+	hasher := identityinfra.NewPasswordHasher(facades.Hash(), 8, 2*time.Second)
+	auditLog := identityinfra.NewAuditLog(auditapp.NewRecorder(auditinfra.NewEventRepository(dbMgr)))
+	userSvc := identityapp.NewUserService(userRepo, hasher, dbMgr, auditLog)
+
+	// Admin A and Admin B concurrently try to deactivate each other.
+	inactive := false
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, errs[0] = userSvc.Update(context.Background(), idA, idB, identityapp.UpdateUserInput{Active: &inactive})
+	}()
+	go func() {
+		defer wg.Done()
+		_, errs[1] = userSvc.Update(context.Background(), idB, idA, identityapp.UpdateUserInput{Active: &inactive})
+	}()
+	wg.Wait()
+
+	okCount, lastAdminCount := 0, 0
+	for _, uErr := range errs {
+		switch {
+		case uErr == nil:
+			okCount++
+		case errors.Is(uErr, identityapp.ErrLastAdmin):
+			lastAdminCount++
+		default:
+			s.Failf("unexpected error", "%v", uErr)
+		}
+	}
+	s.Equal(1, okCount, "exactly one deactivation must succeed")
+	s.Equal(1, lastAdminCount, "the concurrent peer must be blocked with ErrLastAdmin")
+
+	var activeAdmins []int
+	s.Require().NoError(facades.DB().Select(&activeAdmins,
+		`SELECT COUNT(*)::int FROM identity.users u JOIN identity.user_roles r ON r.user_id = u.id WHERE u.active = TRUE AND r.role_code = 'ADMIN'`))
+	s.Equal(1, activeAdmins[0])
 }

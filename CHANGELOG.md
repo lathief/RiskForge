@@ -2,6 +2,29 @@
 
 All notable changes to **RiskForge** are documented in this file.
 
+## [Unreleased] — 2026-12-16 — Phase 4: Audit Remediation, Hardening & Operational CLIs
+
+### Phase 4A — Security & Concurrency Hardening (`H1`–`H3`, `M1`–`M3`, `P9`–`P10`)
+- **Atomic login lockout (`H1`, `app/modules/identity/`)**: replaced read-modify-write lockout increments with a single atomic `UPDATE ... RETURNING` statement and wired `WithErrorLogger` so lockout persistence errors are logged instead of discarded.
+- **Backtest data-oracle & audit hardening (`H2`, `app/modules/simulation/`)**: rejected mismatched `product_code != target.ProductCode`, enforced a k-anonymity floor (`MinBacktestSampleSize = 20`) on both `sample_limit` and `evaluated_count`, and recorded append-only `POLICY_BACKTEST_EXECUTED` audit events.
+- **Fail-closed optional JSON binding (`H3`, `app/http/controllers/`)**: added stream-reading `bindOptionalObject` returning `422 INPUT_VALIDATION_ERROR` on malformed JSON, non-objects, or unknown keys across `RotateKey`, `Logout`, `Backtest`, and `Clone`.
+- **API client lifecycle sync & last-admin serialization (`M1`, `M2`)**: joined `identity.users` in `AuthenticateKey` (`u.active = TRUE`), blocked `UserService` mutations on API client service users (`409 USER_MANAGED_BY_API_CLIENT`), rejected `X-API-Key` callers on `POST /auth/logout`, and acquired `pg_advisory_xact_lock(hashtext('identity.admins'))` before `CountActiveAdmins`.
+- **Production config guardrails & `tokens_valid_after` (`M3`)**: registered `jwt.refresh_ttl` and `auth.lockout.*` bounds, refused `RATE_LIMIT_ENABLED=false`, `APP_DEBUG=true`, and `AUTH_LOCKOUT_THRESHOLD=0` outside `local`/`testing`, and enforced `tokens_valid_after` during JWT verification.
+- **Rate-limiter leak fix & maker-checker lifecycle (`P9`, `P10`)**: keyed `customLimits` strictly by `clientID` with in-place `Configure()`, skipped duplicate decision middleware charging for scoped API clients, added `created_by` maker-checker enforcement (`database/migrations/20261216000001_harden_approval_lifecycle.go`), and automatically marked superseded pending requests as `SUPERSEDED` on publish.
+
+### Phase 4B & 4C — Contract Truth, Fuzzing, E2E/Demo & Benchmarks (`H5`, `M8`, `M11`, `P1`–`P3`, `P5`–`P6`)
+- Bumped `api/openapi/openapi.yaml` to `1.0.0`, aligned `docs/API_EXAMPLES.md` payloads/status codes/shell variables, regenerated `api/postman/RiskForge.postman_collection.json` (62 requests) + environment variables, and exposed Phase 3 env vars in `compose.yaml`.
+- Added native Go fuzz targets `FuzzAnalyze`, `FuzzCompileRules`, and `FuzzParseSnapshot` (`app/modules/ruleengine/fuzz_test.go`), extended `scripts/e2e.sh` (section `P3`) and `scripts/demo.sh` (steps 13–15), and refreshed `docs/BENCHMARK.md`, `docs/COVERAGE.md`, `docs/VERIFICATION.md`, and `docs/TESTING.md`.
+
+### Phase 4D — DevOps, CI Supply Chain & Architecture Cleanup (`M4`–`M7`, `M12`, `P7`–`P8`)
+- Pinned all GitHub Actions across `ci.yml`, `release.yml`, and `pages.yml` by commit SHA, gated `release.yml` on a green `ci.yml` run for `github.sha`, and added a Trivy scan of the pushed image digest prior to Cosign signing (`M5`).
+- Added a bounded 4-slot backtest concurrency semaphore (`503 SERVICE_BUSY`) and dedicated `RATE_LIMIT_BACKTEST_*` limiter (`M4`).
+- Pruned unused Goravel scaffold facades/configs and the unused gRPC route hook, added W3C `traceparent` (`trace_id`/`span_id`) log propagation (`M6`), removed redundant Fiber proxy header parsing (`M12`), dropped dead `public/` copy from `Dockerfile` (`P7`), modularized `routes/modules.go` (`P8`), and documented cross-schema read joins in `docs/adr/0033-cross-schema-read-join-boundary.md` (`M7`).
+
+### Phase 4E — Least-Privilege DB Roles & Operational CLIs (`H4`, `M9`, `M10`, `P4`)
+- Separated `riskforge_migrator` (table owner) and least-privilege `riskforge_app` (`SELECT`/`INSERT` only on `audit.*` and `decision.*`, no DDL) via `database/init/01_roles.sh`, migration `20261216000002_grant_least_privilege_app_role`, and a `migrator` Compose profile (`H4`).
+- Added idempotent `./artisan riskforge:bootstrap-admin` (`app/console/commands/bootstrap_admin.go`, `M10`) and `./artisan riskforge:archive --before=YYYY-MM-DD [--dry-run]` (`app/console/commands/archive.go`, `M9`, amended ADR 0016).
+
 ## [v1.0.0] — 2026-12-12 (PR #27) — Phase 3: High-Impact Differentiator Features & Release
 
 ### Release & CI Stabilization

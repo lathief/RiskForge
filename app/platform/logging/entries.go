@@ -27,6 +27,8 @@ type ActivityEntry struct {
 	Path            string            `json:"path"`
 	PathAlias       string            `json:"path_alias"`
 	RequestID       string            `json:"requestID"`
+	TraceID         string            `json:"trace_id,omitempty"`
+	SpanID          string            `json:"span_id,omitempty"`
 	RequestFrom     string            `json:"requestFrom"`
 	RequestUser     string            `json:"requestUser"`
 	UserID          string            `json:"userID"`
@@ -74,6 +76,8 @@ type ErrorEntry struct {
 	Env       string `json:"env"`
 	Module    string `json:"module"`
 	RequestID string `json:"requestID"`
+	TraceID   string `json:"trace_id,omitempty"`
+	SpanID    string `json:"span_id,omitempty"`
 	Method    string `json:"method,omitempty"`
 	Path      string `json:"path,omitempty"`
 	Message   string `json:"message"`
@@ -98,6 +102,8 @@ func (l *Logger) writeError(ctx context.Context, level, message string, err erro
 		Level:     level,
 		Module:    ModuleFrom(ctx),
 		RequestID: RequestIDFrom(ctx),
+		TraceID:   TraceIDFrom(ctx),
+		SpanID:    SpanIDFrom(ctx),
 		Message:   message,
 	}
 	if err != nil {
@@ -113,6 +119,8 @@ func (l *Logger) Panic(ctx context.Context, method, path string, value any) {
 		Level:     "error",
 		Module:    ModuleFrom(ctx),
 		RequestID: RequestIDFrom(ctx),
+		TraceID:   TraceIDFrom(ctx),
+		SpanID:    SpanIDFrom(ctx),
 		Method:    method,
 		Path:      path,
 		Message:   "panic recovered",
@@ -181,6 +189,8 @@ type QueryEntry struct {
 	Env           string  `json:"env"`
 	Module        string  `json:"module"`
 	RequestID     string  `json:"requestID"`
+	TraceID       string  `json:"trace_id,omitempty"`
+	SpanID        string  `json:"span_id,omitempty"`
 	Kind          string  `json:"kind"` // select, insert, update, delete, statement, transaction
 	SQL           string  `json:"sql"`
 	Args          int     `json:"args"`
@@ -203,6 +213,8 @@ func (l *Logger) Query(ctx context.Context, e QueryEntry, duration time.Duration
 		e.Module = ModulePlatform
 	}
 	e.RequestID = RequestIDFrom(ctx)
+	e.TraceID = TraceIDFrom(ctx)
+	e.SpanID = SpanIDFrom(ctx)
 	e.SQL = compactSQL(e.SQL)
 	e.DurationMs = float64(duration.Microseconds()) / 1000
 	e.Slow = l.cfg.SlowQuery > 0 && duration >= l.cfg.SlowQuery
