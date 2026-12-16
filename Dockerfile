@@ -22,7 +22,6 @@ RUN go build -trimpath \
 FROM gcr.io/distroless/static-debian12@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 WORKDIR /www
 COPY --from=builder /build/main /www/main
-COPY --from=builder /build/public/ /www/public/
 # RiskForge's structured logs and Goravel's framework logs both stream JSON to stdout only
 # (`docker logs`) when LOG_FILES=false: no shell, no package manager, and no writable log dir.
 ENV LOG_PRINT=true \

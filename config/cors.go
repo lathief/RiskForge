@@ -25,7 +25,7 @@ func init() {
 	originsRaw := strings.TrimSpace(fmt.Sprint(config.Env("CORS_ALLOWED_ORIGINS", "")))
 	origins := csvList(originsRaw)
 	methods := csvList(fmt.Sprint(config.Env("CORS_ALLOWED_METHODS", "GET,POST,PUT,PATCH,DELETE,OPTIONS")))
-	headers := csvList(fmt.Sprint(config.Env("CORS_ALLOWED_HEADERS", "Authorization,Content-Type,Idempotency-Key,X-Request-ID")))
+	headers := csvList(fmt.Sprint(config.Env("CORS_ALLOWED_HEADERS", "Authorization,Content-Type,Idempotency-Key,X-Request-ID,X-API-Key,traceparent")))
 	paths := []string{}
 	if len(origins) > 0 {
 		paths = []string{"api/*"}
