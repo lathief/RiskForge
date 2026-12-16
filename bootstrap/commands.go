@@ -9,5 +9,6 @@ import (
 func Commands() []console.Command {
 	return []console.Command{
 		commands.NewBootstrapAdminCommand(),
+		commands.NewArchiveCommand(),
 	}
 }
