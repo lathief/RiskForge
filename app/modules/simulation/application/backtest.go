@@ -14,9 +14,10 @@ import (
 )
 
 const (
-	DefaultBacktestLimit = 500
-	MaxBacktestLimit     = 2000
-	MaxBacktestWorkers   = 8
+	MinBacktestSampleSize = 20
+	DefaultBacktestLimit  = 500
+	MaxBacktestLimit      = 2000
+	MaxBacktestWorkers    = 8
 )
 
 var backtestProductPattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{2,31}$`)
@@ -45,11 +46,12 @@ type SampleSource interface {
 
 // BacktestRequest selects the candidate policy version and the historical sample slice.
 type BacktestRequest struct {
+	ActorID     string
 	VersionID   string
-	ProductCode string // optional; defaults to the candidate policy version's product
+	ProductCode string // optional; when set must match the candidate policy version's product
 	From        *time.Time
 	To          *time.Time
-	SampleLimit int // 0 -> DefaultBacktestLimit
+	SampleLimit int // 0 -> DefaultBacktestLimit; otherwise [MinBacktestSampleSize, MaxBacktestLimit]
 }
 
 // DecisionCounts holds counts and approval rate (%) across APPROVE, REFER, and REJECT.
@@ -115,6 +117,12 @@ func (s *Service) WithSamples(samples SampleSource) *Service {
 	return s
 }
 
+// WithAudit attaches an append-only audit sink for backtest executions.
+func (s *Service) WithAudit(fn AuditFunc) *Service {
+	s.audit = fn
+	return s
+}
+
 // Backtest replays up to SampleLimit historical decision.runs against the candidate policy
 // version using a bounded worker pool without writing to production tables (FEAT-02).
 func (s *Service) Backtest(ctx context.Context, req BacktestRequest) (BacktestResult, error) {
@@ -136,9 +144,11 @@ func (s *Service) Backtest(ctx context.Context, req BacktestRequest) (BacktestRe
 		return BacktestResult{}, err
 	}
 
-	productCode := req.ProductCode
-	if productCode == "" {
-		productCode = prepared.Target.ProductCode
+	productCode := prepared.Target.ProductCode
+	if req.ProductCode != "" && req.ProductCode != productCode {
+		return BacktestResult{}, &decision.InputError{
+			Issues: []decision.Issue{{Field: "product_code", Issue: "must_match_policy_product"}},
+		}
 	}
 	limit := req.SampleLimit
 	if limit == 0 {
@@ -239,11 +249,39 @@ func (s *Service) Backtest(ctx context.Context, req BacktestRequest) (BacktestRe
 		}
 	}
 
-	if evaluatedCount > 0 {
-		baseline.ApprovalRate = round2(float64(baseline.Approve) * 100 / float64(evaluatedCount))
-		candidate.ApprovalRate = round2(float64(candidate.Approve) * 100 / float64(evaluatedCount))
+	if evaluatedCount < MinBacktestSampleSize {
+		return BacktestResult{}, &decision.InputError{
+			Issues: []decision.Issue{{
+				Field:   "evaluated_count",
+				Issue:   "below_minimum_sample_size",
+				Message: fmt.Sprintf("at least %d evaluated historical runs are required", MinBacktestSampleSize),
+			}},
+		}
 	}
+
+	baseline.ApprovalRate = round2(float64(baseline.Approve) * 100 / float64(evaluatedCount))
+	candidate.ApprovalRate = round2(float64(candidate.Approve) * 100 / float64(evaluatedCount))
 	delta := round2(candidate.ApprovalRate - baseline.ApprovalRate)
+
+	if s.audit != nil {
+		var fromVal, toVal any
+		if req.From != nil {
+			fromVal = req.From.UTC().Format(time.RFC3339)
+		}
+		if req.To != nil {
+			toVal = req.To.UTC().Format(time.RFC3339)
+		}
+		if err := s.audit(ctx, "POLICY_BACKTEST_EXECUTED", "POLICY_VERSION", prepared.Target.VersionID, req.ActorID, map[string]any{
+			"policy_version_id": prepared.Target.VersionID,
+			"product_code":      productCode,
+			"from":              fromVal,
+			"to":                toVal,
+			"evaluated_count":   evaluatedCount,
+			"sample_count":      len(samples),
+		}); err != nil {
+			return BacktestResult{}, fmt.Errorf("record backtest audit: %w", err)
+		}
+	}
 
 	return BacktestResult{
 		Target:            prepared.Target,
@@ -268,8 +306,8 @@ func validateBacktestRequest(req BacktestRequest) error {
 	if req.From != nil && req.To != nil && !req.From.Before(*req.To) {
 		issues = append(issues, decision.Issue{Field: "to", Issue: "must_be_after_from"})
 	}
-	if req.SampleLimit < 0 || req.SampleLimit > MaxBacktestLimit {
-		issues = append(issues, decision.Issue{Field: "sample_limit", Issue: "must_be_between_1_and_2000"})
+	if req.SampleLimit < 0 || (req.SampleLimit > 0 && req.SampleLimit < MinBacktestSampleSize) || req.SampleLimit > MaxBacktestLimit {
+		issues = append(issues, decision.Issue{Field: "sample_limit", Issue: "must_be_between_20_and_2000"})
 	}
 	if len(issues) > 0 {
 		return &decision.InputError{Issues: issues}

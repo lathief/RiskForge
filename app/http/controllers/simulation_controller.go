@@ -107,7 +107,10 @@ type backtestResponse struct {
 // Backtest replays a slice of historical decision.runs against a candidate policy version
 // without mutating production data (FEAT-02): {"product_code"?, "from"?, "to"?, "sample_limit"?}.
 func (c *SimulationController) Backtest(ctx http.Context) http.Response {
-	req := application.BacktestRequest{VersionID: ctx.Request().Route("version_id")}
+	req := application.BacktestRequest{
+		ActorID:   actorID(ctx),
+		VersionID: ctx.Request().Route("version_id"),
+	}
 	if ctx.Request().Origin().Body != nil {
 		var body map[string]any
 		if err := ctx.Request().Bind(&body); err == nil && body != nil {
@@ -139,8 +142,8 @@ func (c *SimulationController) Backtest(ctx http.Context) http.Response {
 				}
 			}
 			if lim := intField(body, "sample_limit", &details); lim != nil {
-				if *lim < 1 || *lim > application.MaxBacktestLimit {
-					details = append(details, responses.Detail{Field: "sample_limit", Issue: "must_be_between_1_and_2000"})
+				if *lim < application.MinBacktestSampleSize || *lim > application.MaxBacktestLimit {
+					details = append(details, responses.Detail{Field: "sample_limit", Issue: "must_be_between_20_and_2000"})
 				} else {
 					req.SampleLimit = *lim
 				}

@@ -175,7 +175,8 @@ func Api() {
 	simulationDB := dbManager.WithModule(moduleSimulation)
 	simulationController := controllers.NewSimulationController(
 		simulationapp.NewService(simulationinfra.NewPolicySource(policyService)).
-			WithSamples(simulationinfra.NewSampleSource(simulationDB)))
+			WithSamples(simulationinfra.NewSampleSource(simulationDB)).
+			WithAudit(recordAudit))
 	canSimulatePolicies := middleware.NewRequirePermission(domain.PermPolicySimulate)
 	// Approval workflow configuration (RF-018): the admin manages it (workflow:manage); the
 	// admin, approvers, and auditors read it.
