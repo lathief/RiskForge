@@ -21,6 +21,7 @@ func Boot() contractsfoundation.Application {
 	app := foundation.Setup().
 		WithMigrations(Migrations).
 		WithSeeders(Seeders).
+		WithCommands(Commands).
 		WithMiddleware(func(handler contractsconfiguration.Middleware) {
 			handler.Prepend(middleware.NewRequestID())
 			handler.Prepend(middleware.NewSecurityHeaders())
