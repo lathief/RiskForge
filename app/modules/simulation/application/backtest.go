@@ -14,11 +14,15 @@ import (
 )
 
 const (
-	MinBacktestSampleSize = 20
-	DefaultBacktestLimit  = 500
-	MaxBacktestLimit      = 2000
-	MaxBacktestWorkers    = 8
+	MinBacktestSampleSize         = 20
+	DefaultBacktestLimit          = 500
+	MaxBacktestLimit              = 2000
+	MaxBacktestWorkers            = 8
+	DefaultMaxConcurrentBacktests = 4
 )
+
+// ErrBacktestBusy is returned when all concurrent backtest slots are in use (503 SERVICE_BUSY).
+var ErrBacktestBusy = errors.New("backtest concurrency capacity exhausted")
 
 var backtestProductPattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{2,31}$`)
 
@@ -123,6 +127,15 @@ func (s *Service) WithAudit(fn AuditFunc) *Service {
 	return s
 }
 
+// WithBacktestConcurrency sets the maximum number of synchronous backtests allowed at once.
+func (s *Service) WithBacktestConcurrency(max int) *Service {
+	if max < 1 {
+		max = 1
+	}
+	s.backtestSem = make(chan struct{}, max)
+	return s
+}
+
 // Backtest replays up to SampleLimit historical decision.runs against the candidate policy
 // version using a bounded worker pool without writing to production tables (FEAT-02).
 func (s *Service) Backtest(ctx context.Context, req BacktestRequest) (BacktestResult, error) {
@@ -132,6 +145,14 @@ func (s *Service) Backtest(ctx context.Context, req BacktestRequest) (BacktestRe
 	}
 	if s.samples == nil {
 		return BacktestResult{}, fmt.Errorf("backtest sample source is not configured")
+	}
+	if s.backtestSem != nil {
+		select {
+		case s.backtestSem <- struct{}{}:
+			defer func() { <-s.backtestSem }()
+		default:
+			return BacktestResult{}, ErrBacktestBusy
+		}
 	}
 
 	prepared, err := s.source.Prepare(ctx, req.VersionID)

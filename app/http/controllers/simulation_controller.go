@@ -196,6 +196,8 @@ func (c *SimulationController) fail(ctx http.Context, err error) http.Response {
 			"the policy version cannot be evaluated as it is; "+notEvaluable.Reason)
 	case errors.Is(err, application.ErrVersionNotFound):
 		return responses.NotFound(ctx, codePolicyVersionNotFound, "policy version not found")
+	case errors.Is(err, application.ErrBacktestBusy):
+		return responses.ServiceBusy(ctx, "1")
 	default:
 		logging.Default().Error(ctx.Context(), "simulation: request failed", err)
 		return responses.Internal(ctx)

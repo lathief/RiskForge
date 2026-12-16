@@ -47,6 +47,8 @@ var boundedSettings = []intRange{
 	{"ratelimit.decision.burst", 1, 10000, "decision burst per caller"},
 	{"ratelimit.analysis.per_minute", 1, 100000, "simulate, validate, diff, and review requests per minute per caller"},
 	{"ratelimit.analysis.burst", 1, 10000, "analysis burst per caller"},
+	{"ratelimit.backtest.per_minute", 1, 100000, "backtest requests per minute per caller"},
+	{"ratelimit.backtest.burst", 1, 10000, "backtest burst per caller"},
 	// Database pool and session timeouts (REL-13). PostgreSQL allows 100 connections by default;
 	// 90 leaves room for a second tool or a migration. The statement timeout must stay below the
 	// 3 s request budget, or the database keeps working for a caller that has gone.

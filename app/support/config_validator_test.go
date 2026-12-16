@@ -35,7 +35,7 @@ func validValues() map[string]string {
 	values["logging.structured.max_files"] = "3"
 	values["http.shutdown_drain_ms"] = "0"
 	values["logging.structured.http_bodies"] = "false"
-	for _, k := range []string{"login", "decision", "analysis"} {
+	for _, k := range []string{"login", "decision", "analysis", "backtest"} {
 		values["ratelimit."+k+".per_minute"] = "60"
 		values["ratelimit."+k+".burst"] = "10"
 	}

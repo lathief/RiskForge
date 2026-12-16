@@ -143,3 +143,37 @@ func TestBacktestValidationProductMismatchAndKAnonymityFloor(t *testing.T) {
 	_, err = badSvc.Backtest(context.Background(), BacktestRequest{VersionID: "v-bad"})
 	assert.ErrorIs(t, err, ErrNotEvaluable)
 }
+
+func TestBacktestReturnsErrBacktestBusyWhenSemaphoreSaturated(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	blockingSamples := &blockingSampleSource{started: started, release: release}
+	svc := NewService(fakeBacktestSource{
+		prepared: Prepared{Target: Target{VersionID: "v-1", ProductCode: "KTA_DEMO"}, Policy: fakeBacktestPolicy{}},
+	}).WithSamples(blockingSamples).WithBacktestConcurrency(1)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := svc.Backtest(context.Background(), BacktestRequest{VersionID: "v-1"})
+		done <- err
+	}()
+	<-started
+
+	// Second concurrent backtest fails fast with ErrBacktestBusy (503 SERVICE_BUSY).
+	_, err := svc.Backtest(context.Background(), BacktestRequest{VersionID: "v-1"})
+	assert.ErrorIs(t, err, ErrBacktestBusy)
+
+	close(release)
+	<-done
+}
+
+type blockingSampleSource struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingSampleSource) LoadSamples(_ context.Context, _ HistoricalSampleFilter) ([]HistoricalSample, error) {
+	close(b.started)
+	<-b.release
+	return nil, nil
+}

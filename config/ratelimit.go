@@ -27,5 +27,11 @@ func init() {
 			"per_minute": config.Env("RATE_LIMIT_ANALYSIS_PER_MIN", 60),
 			"burst":      config.Env("RATE_LIMIT_ANALYSIS_BURST", 20),
 		},
+		// POST /policy-versions/{version_id}/backtest, per authenticated caller (separate from
+		// analysis because backtests load and replay up to 2000 historical runs).
+		"backtest": map[string]any{
+			"per_minute": config.Env("RATE_LIMIT_BACKTEST_PER_MIN", 10),
+			"burst":      config.Env("RATE_LIMIT_BACKTEST_BURST", 3),
+		},
 	})
 }

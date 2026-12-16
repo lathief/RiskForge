@@ -73,6 +73,7 @@ func Api() {
 	loginLimit := middleware.NewRateLimit(Limiters.Login, middleware.ByIP)
 	decisionLimit := middleware.NewRateLimit(Limiters.Decision, middleware.ByUser).SkipAPIClients()
 	analysisLimit := middleware.NewRateLimit(Limiters.Analysis, middleware.ByUser)
+	backtestLimit := middleware.NewRateLimit(Limiters.Backtest, middleware.ByUser)
 
 	// DX-001: Swagger UI and the raw contract, local/testing only (enforced at startup).
 	// These tooling routes are not part of the API contract and are excluded from the
@@ -267,7 +268,7 @@ func Api() {
 		// Submit freezes the draft and opens its approval request in one transaction (RF-019).
 		router.Middleware(approval, authenticate, canSubmitPolicies).Post("/policy-versions/{version_id}/submit", requestController.Submit)
 		router.Middleware(simulation, authenticate, analysisLimit, canSimulatePolicies).Post("/policy-versions/{version_id}/simulate", simulationController.Simulate)
-		router.Middleware(simulation, authenticate, analysisLimit, canSimulatePolicies).Post("/policy-versions/{version_id}/backtest", simulationController.Backtest)
+		router.Middleware(simulation, authenticate, backtestLimit, canSimulatePolicies).Post("/policy-versions/{version_id}/backtest", simulationController.Backtest)
 		router.Middleware(approval, authenticate, canReadWorkflows).Get("/approval-workflows", workflowController.Index)
 		router.Middleware(approval, authenticate, canManageWorkflows).Post("/approval-workflows", workflowController.Store)
 		router.Middleware(approval, authenticate, canReadWorkflows).Get("/approval-workflows/{workflow_id}", workflowController.Show)
