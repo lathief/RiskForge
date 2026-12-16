@@ -3,7 +3,8 @@ module github.com/lathief/RiskForge
 go 1.26.11
 
 require (
-	github.com/expr-lang/expr v1.17.8
+	github.com/expr-lang/expr v1.18.2
+	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/goravel/fiber v1.18.1
 	github.com/goravel/framework v1.18.1
 	github.com/goravel/postgres v1.18.0
@@ -51,7 +52,6 @@ require (
 	github.com/gofiber/schema v1.7.1 // indirect
 	github.com/gofiber/utils/v2 v2.1.0 // indirect
 	github.com/goforj/godump v1.9.1 // indirect
-	github.com/golang-jwt/jwt/v5 v5.3.1 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/gookit/color v1.6.0 // indirect
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.30.0 // indirect
