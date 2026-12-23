@@ -1,6 +1,6 @@
 # Release image. Configuration comes from environment variables at runtime; no .env is baked in.
 # Base images are pinned by digest; refresh them deliberately (docker pull + inspect RepoDigests).
-FROM golang:1.26-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS builder
+FROM golang:1.26-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS builder
 ENV CGO_ENABLED=0
 # Go's default module proxy. A network that cannot reach it may pass another one
 # (docker build --build-arg GOPROXY=...); every module is still checked against go.sum.
